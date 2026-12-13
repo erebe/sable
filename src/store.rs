@@ -1,0 +1,201 @@
+//! The on-disk layout and advisory locks are shared with the Bash version.
+
+use anyhow::{Context, Result, ensure};
+use rustix::{fs::OFlags, process::getuid};
+use std::{
+    fs::{self, DirBuilder, File, Permissions},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+
+pub struct Store {
+    pub root: PathBuf,
+}
+
+/// Owning the file keeps the exclusive lock until the operation finishes.
+pub struct Sandbox {
+    pub path: PathBuf,
+    _lock: File,
+}
+
+#[derive(PartialEq, Eq)]
+pub enum Mode {
+    Create,
+    Modify,
+}
+
+impl Store {
+    pub fn new(root: &Path) -> Result<Self> {
+        ensure!(!root.is_symlink(), "sandbox root cannot be a symbolic link");
+        // Resolve existing ancestors even when the store hasn't been created yet.
+        let root = std::path::absolute(root)?;
+        let base = root
+            .ancestors()
+            .find(|p| p.exists())
+            .context("no existing ancestor of sandbox root")?;
+        let root = base.canonicalize()?.join(root.strip_prefix(base)?);
+        ensure!(
+            root != Path::new("/")
+                && !root
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir),
+            "invalid sandbox root {}",
+            root.display()
+        );
+        Ok(Self { root })
+    }
+
+    fn check(&self) -> Result<()> {
+        let meta = self
+            .root
+            .symlink_metadata()
+            .with_context(|| format!("opening sandbox store {}", self.root.display()))?;
+        ensure!(
+            meta.is_dir() && meta.uid() == getuid().as_raw() && meta.mode() & 0o077 == 0,
+            "{} must be a private directory owned by you (mode 0700)",
+            self.root.display()
+        );
+        Ok(())
+    }
+
+    pub fn list(&self) -> Result<()> {
+        if !self.root.try_exists()? {
+            return Ok(());
+        }
+        self.check()?;
+        let mut names = Vec::new();
+        for entry in self.root.read_dir()? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() && entry.path().join("upper").is_dir() {
+                names.push(entry.file_name());
+            }
+        }
+        names.sort();
+        for name in names {
+            println!("{}", name.to_string_lossy());
+        }
+        Ok(())
+    }
+
+    /// A live diff may read a running sandbox without acquiring its lock.
+    pub fn inspect_upper(&self, name: &str) -> Result<PathBuf> {
+        self.check()?;
+        let path = self.root.join(name);
+        check_sandbox(&path)?;
+        check_layers(&path, false)?;
+        Ok(path.join("upper"))
+    }
+
+    pub fn open(&self, name: &str, mode: Mode) -> Result<Sandbox> {
+        let create = mode == Mode::Create;
+        if create {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&self.root)
+                .with_context(|| {
+                    format!(
+                        "creating {} (choose a private, writable sandbox root)",
+                        self.root.display()
+                    )
+                })?;
+        }
+        self.check()?;
+        let path = self.root.join(name);
+        if create {
+            DirBuilder::new().mode(0o700).create(&path)?;
+        }
+        check_sandbox(&path)?;
+        let lock = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+            .open(path.join(".lock"))?;
+        lock.try_lock()
+            .with_context(|| format!("sandbox {name} is busy"))?;
+        if create {
+            File::create_new(path.join(".created"))?;
+        }
+        check_layers(&path, create)?;
+        Ok(Sandbox { path, _lock: lock })
+    }
+}
+
+fn check_sandbox(path: &Path) -> Result<()> {
+    ensure!(
+        path.symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.uid() == getuid().as_raw()),
+        "no sandbox directory at {}",
+        path.display()
+    );
+    Ok(())
+}
+
+fn check_layers(path: &Path, create: bool) -> Result<()> {
+    for sub in ["upper", "work"] {
+        let dir = path.join(sub);
+        if create && !dir.try_exists()? {
+            fs::create_dir(&dir)?;
+        }
+        ensure!(
+            dir.symlink_metadata().is_ok_and(|m| m.is_dir()),
+            "invalid sandbox directory {}",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+impl Sandbox {
+    pub fn upper(&self) -> PathBuf {
+        self.path.join("upper")
+    }
+    pub fn work(&self) -> PathBuf {
+        self.path.join("work")
+    }
+
+    pub fn prepare_layers(&self, path: &Path) -> Result<(PathBuf, PathBuf)> {
+        let upper = layer_dir(&self.upper(), path)?;
+        let work = layer_dir(&self.work(), path)?;
+        Ok((upper, work))
+    }
+
+    pub fn remove(&self) -> Result<()> {
+        // OverlayFS can leave mode-000 directories in work/. Never chmod files
+        // or follow symlinks from the overlay into the host filesystem.
+        fn unlock_dirs(path: &Path) -> Result<()> {
+            let mode = path.symlink_metadata()?.mode();
+            if mode & 0o700 != 0o700 {
+                fs::set_permissions(path, Permissions::from_mode(0o700))?;
+            }
+            for entry in path.read_dir()? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    unlock_dirs(&entry.path())?;
+                }
+            }
+            Ok(())
+        }
+        unlock_dirs(&self.path)?;
+        fs::remove_dir_all(&self.path)?;
+        Ok(())
+    }
+}
+
+/// Recreate the host path inside a layer, rejecting symlinks at every level.
+fn layer_dir(base: &Path, path: &Path) -> Result<PathBuf> {
+    let mut dir = base.to_owned();
+    for component in path.strip_prefix("/")? {
+        dir.push(component);
+        if !dir.try_exists()? {
+            fs::create_dir(&dir)?;
+        }
+        ensure!(
+            dir.symlink_metadata()?.is_dir(),
+            "invalid overlay directory {}",
+            dir.display()
+        );
+    }
+    Ok(dir)
+}

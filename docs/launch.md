@@ -1,0 +1,126 @@
+# How Sable launches a sandbox
+
+`sbl demo bash` and `sbl launch demo bash` take the same path through the [CLI](../src/cli/types.rs) and [command dispatcher](../src/command/mod.rs). The name `demo` identifies persistent state. Each invocation starts a **new Bubblewrap process**.
+
+Two functions divide the work. [`LaunchPlan::prepare_sandbox`](../src/command/launch/launch_plan.rs) returns a locked `Sandbox` and a plan describing what to mount. [`launch::run`](../src/command/launch/run.rs) combines the plan with the current session, builds the `bwrap` command and waits for it to exit.
+
+## 1. Create or reopen
+
+```mermaid
+flowchart TD
+    CLI["Launch arguments + Store"] --> Check{"Sandbox exists?"}
+    Check -->|No| Resolve["Profile or defaults"]
+    Resolve --> Discover["Build and validate plan"]
+    Discover --> Create["Create and lock sandbox"]
+    Create --> Save["Save config.yaml"]
+    Check -->|Yes| Open["Open and lock sandbox"]
+    Open --> Load["Load config.yaml"]
+    Load --> Validate["Validate sources"]
+    Save --> Ready["Sandbox + LaunchPlan"]
+    Validate --> Ready
+    Ready --> Run["Run bwrap"]
+    Run --> Exit["Exit and release lock"]
+```
+
+**First launch.** Profile validation and interactive selection happen before creating the sandbox directory. Cancelling the picker leaves no sandbox behind. The [store](../src/store.rs) then creates the sandbox and its layer directories. Sable saves the plan before starting Bubblewrap, so a failure to start the program can leave a saved sandbox.
+
+**Reopen.** Sable skips profile selection, the picker and automatic mount discovery. It ignores `-p` with a notice. A busy lock, unreadable config or missing required source stops the launch. Sable never falls back to a newly discovered layout for an existing name.
+
+## 2. Turn a profile into a plan
+
+```mermaid
+flowchart TD
+    Choice["Selected profile file"] --> Parse["Parse and normalize"]
+    Parse --> Profile["Profile"]
+    Default["No automatic match"] --> Profile
+    Profile -->|hide + extra| Expand["Expand paths, XDG and picker choices"]
+    Expand --> Extra["extra"]
+    Extra -->|exclusions| Discover["Discover host layout"]
+    Host["Host filesystem"] --> Discover
+    Profile -->|auto.root| Discover
+    Discover --> Policy["Apply mount policy"]
+    Profile -->|auto.type| Policy
+    Policy -->|mounts| Plan["LaunchPlan"]
+    Extra -->|ordered mounts and exclusions| Plan
+    Profile -->|root, env, no_net, no_dbus, ch_dir, exec| Plan
+    Argv["Program given at creation"] -->|replaces exec| Plan
+```
+
+- [`profile::resolve`](../src/command/launch/profile/mod.rs) selects an explicit profile or scans `$XDG_CONFIG_HOME/sable/profile.d/*.yaml` in filename order. The scan reads only `match_name` into `ProfileForSelect` and skips unreadable or invalid candidates. Sable fully parses the selected file, expands supported `~` prefixes and canonicalizes `layout.auto.root`. With no match, the default is an overlay policy rooted at `/`.
+- [`extra::expand`](../src/command/launch/extra.rs) resolves explicit entries in profile order. XDG program names and [picker](../src/command/launch/picker.rs) selections become concrete paths. The plan excludes hidden paths, picker roots and the sandbox store from automatic discovery.
+- [`Mounts::discover`](../src/utils/mounts.rs) combines directory listings with `/proc/self/mountinfo`. It descends around nested mounts and exclusions so a parent mount cannot accidentally include a hidden child. The automatic policy changes only overlay-eligible directories. Other ordinary directories use read-only binds.
+
+The [config serializer](../src/command/launch/config.rs) writes its own YAML format. The input profile describes choices. The saved config records their results.
+
+| Lifetime | Data | Used for |
+| --- | --- | --- |
+| Saved in `config.yaml` | `root`, `mounts`, `profile` (the plan's `extra`), `no_net`, `no_dbus`, `env`, and `ch_dir` and `exec` when set. `exec` holds the program given at creation, or else the profile's | Rebuild the same ordered mounts and settings on reopen |
+| Stored under the sandbox directory | `upper/` and `work/` | Keep overlay changes and OverlayFS working directories |
+| Recomputed each run | Command-line program, translated working directory, inherited environment, runtime sockets and available devices | Connect the saved plan to the current session |
+
+## 3. Build and execute the Bubblewrap command
+
+[`LaunchBuilder`](../src/command/launch/run.rs) owns the locked sandbox and translates layouts into operations. [`Bwrap`](../src/utils/bwrap.rs) appends arguments in call order. It keeps files used by `--file` open until the child inherits their file descriptors (FDs).
+
+```mermaid
+sequenceDiagram
+    participant Run as launch::run
+    participant Builder as LaunchBuilder
+    participant Cmd as Bwrap
+    participant Child as bwrap process
+    Run->>Builder: Sandbox and env
+    Builder->>Cmd: Set env and base mounts
+    Run->>Cmd: Bind /sys if visible
+    Run->>Builder: Automatic mounts
+    Builder->>Cmd: Map paths under root
+    Run->>Builder: Session mounts
+    Builder->>Cmd: Runtime and SSH entries
+    Run->>Cmd: Optional GPU and DNS mounts
+    Run->>Builder: Explicit mounts
+    Builder->>Cmd: Keep profile order
+    Run->>Cmd: Network and working directory
+    Run->>Cmd: Run program or shell
+    Cmd->>Child: Spawn with argv, FDs and status pipe
+    Child-->>Cmd: Status: init PID and PID namespace
+    Note over Cmd,Child: Stop signals sent to sbl go to the program
+    Child-->>Cmd: Exit status
+    Cmd-->>Run: Return status once the sandbox is gone
+```
+
+Sable sets up `/proc` and `/dev`, then mounts tmpfs at `/tmp` and `/run` before adding session sockets. With `no_dbus`, it limits runtime sharing to Wayland and audio. It copies host SSH client drop-ins only when the root is `/`. Explicit mounts come last so a profile can cover a directory and then expose selected children.
+
+Sable applies saved environment overrides, then sets `SANDBOX` to the sandbox directory on the host and `SANDBOX_NAME` to the name from the command line. `no_net` requests a private network namespace. A saved `ch_dir` becomes `--chdir` as written. Otherwise, for a working directory inside the selected root, Sable translates the path relative to that root. If an explicit mount or exclusion covers the working directory, Sable omits `--chdir` so Bubblewrap can choose a fallback. A working directory outside the selected root maps to `/`. With no program on the command line, Sable runs the saved `exec`, then `$SHELL` or `/bin/sh`. A program given on reopen is not saved.
+
+### Stop signals
+
+Bubblewrap does not forward signals, and the PID namespace init it creates ignores them. Without help, a SIGTERM sent to `sbl` alone would kill it, and `--die-with-parent` would then SIGKILL the sandbox. [`stop_signals`](../src/utils/stop_signals.rs) catches SIGTERM, SIGINT, SIGHUP and SIGQUIT before Bubblewrap starts. Bubblewrap writes the init's host PID and the namespace inode to `--json-status-fd`. Sable opens pidfds for the init and for its first child, the program, and checks that each process is in the sandbox's PID namespace so a recycled PID is never signalled. Each caught signal goes to the program. `sbl` keeps waiting, exits with the program's status, and releases the lock only once the init, and so every sandboxed process, has exited.
+
+Ctrl-C at a terminal goes to the whole foreground process group, which includes the `bwrap` process itself. Bubblewrap dies of it, so a program that shares the group is still killed without cleaning up. Shells and other programs that run their own process group are not affected.
+
+### Detached launches
+
+With `--detach`, [`detach::run`](../src/command/launch/detach.rs) prepares the sandbox as in step 1, checks that there is a program to run, and releases the lock. [`systemd_service::start`](../src/command/systemd_service.rs) then runs `systemd-run --user` with the unit `sbl-NAME.service`. The service runs `sbl --sandbox-root ROOT launch NAME [-- PROGRAM...]`, which reopens the saved config and follows steps 1 to 3 under its own lock. The unit keeps the caller's working directory (`--same-dir`) and environment (`--setenv=NAME` for each variable), and turns off systemd's `$VARIABLE` expansion so arguments arrive unchanged. `KillMode=mixed` sends the stop signal to `sbl` alone, which forwards it to the program (see [Stop signals](#stop-signals)). The stop timeout still kills every process in the unit.
+
+## Follow one write through an overlay
+
+Suppose `HOME=/home/ada` and the [launch profile](../README.md#launch-profiles) contains the following entries.
+
+```yaml
+match_name: '^demo$'
+layout:
+  extra:
+    - {type: tmpfs, dst: "~"}
+    - {type: overlay, src: ~/src/app, dst: ~/work/app}
+```
+
+When you run `sbl demo -p ./profile.yaml` with a new sandbox name, the first entry covers the home directory with temporary storage. The next reads its source from the host and mounts it inside that temporary home. With the default store, [`Sandbox::prepare_layers`](../src/store.rs) prepares the two backing directories. Sable passes these arguments to `bwrap`.
+
+```sh
+--tmpfs /home/ada \
+--overlay-src /home/ada/src/app \
+--overlay /workspaces/demo/upper/home/ada/src/app \
+          /workspaces/demo/work/home/ada/src/app \
+          /home/ada/work/app
+```
+
+Editing `~/work/app/main.rs` writes to `upper/home/ada/src/app/main.rs` under the sandbox directory. Sable keys the layers by **host source**, so `diff` and `merge` refer to `/home/ada/src/app/main.rs`. Reopening `demo` reuses that change over the live host directory. A file written directly to `~/notes.txt` disappears with the tmpfs. A writable `bind` would write directly to the host.

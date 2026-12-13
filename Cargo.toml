@@ -1,0 +1,29 @@
+[package]
+name = "sable"
+version = "0.1.0"
+edition = "2024"
+description = "Run a command in a named, persistent Bubblewrap filesystem overlay"
+
+[[bin]]
+name = "sbl"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+linuxutils-mount = "0.2"
+nucleo-matcher = "0.3"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+regex = "1"
+rustix = { version = "1", features = ["event", "fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize", "serialize"] }
+serde_regex = "1"
+signal-hook = { version = "0.4", default-features = false, features = ["iterator"] }
+tempfile = "3"
+xattr = "1"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3

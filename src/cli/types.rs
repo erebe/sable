@@ -1,0 +1,270 @@
+//! Sandbox management commands and the default launch syntax.
+
+use clap::{
+    Args, Parser, Subcommand,
+    builder::{OsStringValueParser, PathBufValueParser, TypedValueParser},
+};
+use std::{
+    env,
+    ffi::OsString,
+    path::{Component, PathBuf},
+};
+
+const DEFAULT_SANDBOX_ROOT: &str = "/workspaces";
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "sbl",
+    version,
+    about,
+    arg_required_else_help = true,
+    subcommand_negates_reqs = true
+)]
+#[command(
+    override_usage = "sbl [OPTIONS] <NAME> [PROGRAM [ARGS]...]
+       sbl [OPTIONS] <COMMAND> [ARGS]...",
+    mut_arg("profile", |arg| arg.hide(true)),
+    mut_arg("detach", |arg| arg.hide(true))
+)]
+#[command(after_help = "Examples:
+  sbl demo
+  sbl launch demo bash -c 'touch ~/example'
+  sbl launch -d demo my-server
+  sbl logs demo -f
+  sbl stop demo
+  sbl diff demo -f \"$HOME/progs\"
+  sbl merge demo -f \"$HOME/progs\"
+  sbl rm demo")]
+pub struct Cli {
+    /// Private directory for named sandboxes
+    #[arg(long, global = true, env = "SANDBOX_ROOT", value_name = "DIR", default_value = DEFAULT_SANDBOX_ROOT,
+          value_parser = OsStringValueParser::new().map(sandbox_root))]
+    pub sandbox_root: PathBuf,
+    #[command(subcommand)]
+    command: Option<Command>,
+    #[command(flatten)]
+    launch: Option<Launch>,
+}
+
+impl Cli {
+    pub fn command(self) -> anyhow::Result<Command> {
+        match (self.command, self.launch) {
+            (Some(command), None) => Ok(command),
+            (None, Some(launch)) => Ok(Command::Launch(launch)),
+            // Never interpret "demo rm file" as a request to delete a sandbox.
+            (Some(_), Some(_)) => {
+                anyhow::bail!("use 'launch NAME PROGRAM' to run a program named like a subcommand")
+            }
+            (None, None) => anyhow::bail!("expected a subcommand or sandbox name"),
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Run a program in a sandbox (default)
+    #[command(after_help = "Example: sbl launch demo -p development")]
+    Launch(Launch),
+    /// List named sandboxes
+    #[command(visible_alias = "ls")]
+    List,
+    /// Show additions (A), modifications (M), deletions (D) and replacements (R)
+    Diff(ChangeSelection),
+    /// Apply a sandbox's changes to the host filesystem
+    Merge {
+        #[command(flatten)]
+        selection: ChangeSelection,
+        /// Allow overwriting newer host files
+        #[arg(short = 'F', long)]
+        force: bool,
+        /// Merge without prompting for confirmation
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Delete a sandbox and all its saved changes
+    #[command(visible_aliases = &["rm", "delete"])]
+    Remove {
+        #[arg(value_parser = name)]
+        name: String,
+    },
+    /// Stop a sandbox started with 'launch -d'
+    Stop {
+        #[arg(value_parser = name)]
+        name: String,
+    },
+    /// Show the output of a sandbox started with 'launch -d'
+    Logs {
+        #[arg(value_parser = name)]
+        name: String,
+        /// Keep printing new output
+        #[arg(short, long)]
+        follow: bool,
+        /// Show only the most recent lines
+        #[arg(short = 'n', long, value_name = "COUNT")]
+        lines: Option<u32>,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct ChangeSelection {
+    #[arg(value_parser = name)]
+    pub name: String,
+    /// Include only this absolute path and its descendants
+    #[arg(short, long, value_name = "PATH", default_value = "/",
+          value_parser = PathBufValueParser::new().try_map(filter_path))]
+    pub filter: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct Launch {
+    /// Name of the sandbox to create or reopen
+    #[arg(value_parser = name)]
+    pub name: String,
+    /// Select a profile by name or YAML path instead of matching the new sandbox name
+    #[arg(short, long, value_name = "NAME_OR_FILE")]
+    pub profile: Option<PathBuf>,
+    /// Run as a systemd user service and return once it starts (see 'stop' and 'logs')
+    #[arg(short, long)]
+    pub detach: bool,
+    #[arg(skip = env::var_os("SHELL").filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into()))]
+    pub shell: OsString,
+    #[arg(skip = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))]
+    pub runtime_dir: Option<PathBuf>,
+    #[arg(skip = UserDirs::from_env())]
+    pub dirs: UserDirs,
+    /// Program and arguments (defaults to the profile's exec, then $SHELL or /bin/sh)
+    #[arg(value_name = "PROGRAM", trailing_var_arg = true, num_args = 1..)]
+    pub argv: Vec<OsString>,
+}
+
+impl Launch {
+    pub fn profile_dir(&self) -> Option<PathBuf> {
+        // XDG_CONFIG_HOME is the first of the resolved XDG roots.
+        self.dirs
+            .xdg_roots
+            .first()
+            .map(|root| root.join("sable/profile.d"))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct UserDirs {
+    pub home: Option<PathBuf>,
+    pub xdg_roots: Vec<PathBuf>,
+}
+
+impl UserDirs {
+    fn from_env() -> Self {
+        let home = env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute());
+        let xdg_roots = env::home_dir().map(xdg_roots).unwrap_or_default();
+        Self { home, xdg_roots }
+    }
+}
+
+fn xdg_roots(home: PathBuf) -> Vec<PathBuf> {
+    [
+        ("XDG_CONFIG_HOME", ".config"),
+        ("XDG_DATA_HOME", ".local/share"),
+        ("XDG_STATE_HOME", ".local/state"),
+        ("XDG_CACHE_HOME", ".cache"),
+    ]
+    .into_iter()
+    .map(|(key, default)| {
+        env::var_os(key)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(default))
+    })
+    .collect()
+}
+
+// Match the shell wrapper's fallback when SANDBOX_ROOT is set but empty.
+fn sandbox_root(value: OsString) -> PathBuf {
+    if value.is_empty() {
+        DEFAULT_SANDBOX_ROOT.into()
+    } else {
+        value.into()
+    }
+}
+
+fn filter_path(path: PathBuf) -> Result<PathBuf, &'static str> {
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err("expected an absolute path without '..'");
+    }
+    Ok(path)
+}
+
+fn name(s: &str) -> Result<String, String> {
+    if matches!(s, "" | "." | "..")
+        || !s
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        return Err("expected a single sandbox name using letters, digits, '.', '_' or '-'".into());
+    }
+    Ok(s.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_shorthand_preserves_program_arguments() {
+        for prefix in [vec!["sbl"], vec!["sbl", "launch"]] {
+            let args = [
+                "demo",
+                "-p",
+                "dev",
+                "printf",
+                "--no-net",
+                "--no-dbus",
+                "list",
+                "--sandbox-root",
+                "a b",
+                "--",
+                "-y",
+            ];
+            let cli = Cli::try_parse_from(prefix.into_iter().chain(args)).unwrap();
+            let Command::Launch(launch) = cli.command().unwrap() else {
+                panic!("expected launch");
+            };
+            assert_eq!(launch.name, "demo");
+            assert_eq!(launch.profile, Some(PathBuf::from("dev")));
+            assert_eq!(launch.argv, args[3..]);
+        }
+    }
+
+    #[test]
+    fn detach_is_a_launch_option_and_program_flags_stay_with_the_program() {
+        for (args, detach) in [
+            (&["sbl", "-d", "demo", "srv", "-d"][..], true),
+            (&["sbl", "demo", "--detach", "srv", "-d"], true),
+            (&["sbl", "launch", "-d", "demo", "srv", "-d"], true),
+            (&["sbl", "demo", "srv", "-d"], false),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let Command::Launch(launch) = cli.command().unwrap() else {
+                panic!("expected launch");
+            };
+            assert_eq!(launch.detach, detach, "{args:?}");
+            assert_eq!(launch.argv, ["srv", "-d"], "{args:?}");
+        }
+    }
+
+    #[test]
+    fn launch_can_run_programs_named_like_subcommands() {
+        for args in [
+            ["sbl", "launch", "demo", "rm", "example"],
+            ["sbl", "demo", "--", "rm", "example"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let Command::Launch(launch) = cli.command().unwrap() else {
+                panic!("expected launch");
+            };
+            assert_eq!(launch.argv, ["rm", "example"]);
+        }
+    }
+}

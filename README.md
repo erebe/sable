@@ -1,0 +1,267 @@
+# sable
+
+The `sbl` command runs a program on Linux in a named sandbox. By default, Bubblewrap mounts OverlayFS over eligible directories. Reuse the sandbox name to reopen the saved overlay, review changes and apply them to the host later.
+
+This Rust implementation shares the Bash script's disk layout. It uses [linuxutils-mount](https://crates.io/crates/linuxutils-mount) to parse `/proc/self/mountinfo` when creating a sandbox and reads OverlayFS metadata directly.
+
+## Build and try it
+
+Use a recent stable Rust compiler, Linux with unprivileged user namespaces and OverlayFS, and a `bwrap` build with `--overlay` support. Merging also requires `rsync`.
+
+```sh
+cargo build --release --locked
+bin="$PWD/target/release/sbl"
+"$bin" --help
+```
+
+To try it, pick an unused sandbox name and a path in your home directory.
+
+```sh
+"$bin" launch experiment sh -c 'echo hello > "$HOME/sandbox-example.txt"'
+"$bin" experiment cat "$HOME/sandbox-example.txt"
+"$bin" list
+"$bin" diff experiment
+```
+
+Review the changes before deciding whether to merge. The merge command prompts before modifying the host. Removing the sandbox discards its saved overlay and leaves any previously merged changes on the host.
+
+```sh
+"$bin" merge experiment
+"$bin" rm experiment
+```
+
+## Commands
+
+Use `sbl NAME` or `sbl launch NAME` to open a shell in a new or saved sandbox. Without a program, Sable runs the [saved program](#starting-program-and-directory): the one given when the sandbox was created, or else the profile's `exec`. Otherwise it runs `$SHELL` in the current terminal and falls back to `/bin/sh` when `$SHELL` is unset or empty. To run a specific program, put it after the name and optional profile. Arguments after the program go directly to it. To run a program whose name matches a subcommand, use `sbl launch demo rm example.txt` or `sbl demo -- rm example.txt`. The command `sbl rm NAME` deletes a saved sandbox.
+
+| Invocation | Effect |
+| --- | --- |
+| `sbl [launch] NAME [-p NAME_OR_FILE] PROGRAM [ARGS...]` | Create a sandbox or run a command with its saved mount layout. |
+| `sbl [launch] NAME [-p NAME_OR_FILE]` | Create or reopen a sandbox and run its saved program or a shell. |
+| `sbl [launch] -d NAME [PROGRAM [ARGS...]]` | Start the sandbox as a systemd user service and return. See [Run in the background](#run-in-the-background). |
+| `sbl stop NAME` | Stop a sandbox started with `-d`. |
+| `sbl logs NAME [-f] [-n COUNT]` | Show the output of a sandbox started with `-d`. `-f` keeps following it, `-n` limits it to the last lines. |
+| `sbl list` or `sbl ls` | List named sandboxes in the current store. |
+| `sbl diff NAME [-f PATH]` | List added (A), modified (M), deleted (D) and replaced (R) paths under an absolute path (default `/`). A running sandbox can change during inspection. |
+| `sbl merge NAME [-f PATH] [-F] [-y]` | Apply changes under an absolute path (default `/`). `-F` or `--force` overrides timestamp conflicts. `-y` skips the prompt and is required without a terminal. |
+| `sbl remove NAME` or `sbl rm NAME` | Delete the saved sandbox. A running sandbox holds an exclusive lock against removal, merging or a second launch. |
+
+Both `diff` and `merge` accept `-f PATH` as shorthand for `--filter PATH`. Update any scripts that used `-f` for `--force` to use `-F` instead.
+
+Only `launch` can be omitted. Use subcommands for management operations, for example `sbl list` or `sbl merge demo -y`.
+
+### Run in the background
+
+`sbl launch -d NAME [PROGRAM [ARGS...]]` (or `--detach`) runs the sandbox as the transient systemd user service `sbl-NAME.service` and returns once it starts. The sandbox keeps running after the terminal closes.
+
+```sh
+sbl launch -d demo my-server --port 8080
+sbl logs demo -f
+sbl stop demo
+```
+
+- Sable creates or validates the sandbox in the foreground first, so the [directory picker](#pick-directories-on-first-launch) still works and errors such as a busy sandbox appear immediately. The service then reopens the sandbox with its saved config.
+- The service has no terminal, so it needs a program: one on the command line, the saved program, or the profile's `exec`. Sable refuses to detach a bare shell, which would exit at once.
+- The service runs in the current directory with the caller's environment. Sable passes variable names to `systemd-run`, never their values, so secrets stay off the command line. Variables whose value is not UTF-8 are not passed.
+- Output goes to the user journal. `sbl stop` sends SIGTERM to the program in the sandbox and waits for it to exit, so it can clean up first. A program that ignores SIGTERM is killed when systemd's stop timeout runs out.
+- Unit names do not include the store, so two stores cannot run a detached sandbox with the same name at once, and `stop` and `logs` act on whichever one is running.
+- Requires a systemd user session and `systemd-run` from systemd 254 or later.
+
+## Launch profiles
+
+Sable looks for profiles in `$XDG_CONFIG_HOME/sable/profile.d/`, normally `~/.config/sable/profile.d/`. Sable selects a profile when it creates a sandbox. Every profile must include a valid `match_name` regular expression, even when selected with `-p`.
+
+- `sbl demo -p development` selects `development.yaml` in that directory regardless of its `match_name`.
+- `sbl demo -p ./profile.yaml bash` reads a specific file. A relative or absolute path works with both `-p` and `--profile`.
+- `sbl dev-42 bash` scans `*.yaml` files in ascending filename order. The first `match_name` regular expression that matches `dev-42` wins. Sable checks only `match_name` during the scan and validates the remaining fields of the first matching profile. A missing directory or no match leaves the default mounts in place.
+
+Automatic selection skips unreadable files, malformed YAML and missing or invalid `match_name` values. Errors in the selected profile still stop launch, including when you select it with `-p`.
+
+For example, save this as `10-development.yaml` in the profile directory to select it for names like `dev-42`. Use `^` and `$` to match the whole name. A later `99-default.yaml` with `match_name: '.*'` can provide a fallback.
+
+```yaml
+match_name: '^dev-[0-9]+$'
+no_net: true
+no_dbus: true
+env:
+  EDITOR: nvim
+  RUST_LOG: info
+  BUILD_LABEL: "dev build"
+layout:
+  extra:
+    - type: tmpfs
+      dst: /workspace
+```
+
+The two optional isolation settings are top-level booleans. A profile can omit `layout` if it only configures isolation or environment variables.
+
+- `no_net: true` creates a private network namespace.
+- `no_dbus: true` limits shared user runtime paths to Wayland and audio.
+
+Both settings default to `false` and are saved with the sandbox. Without a profile, Sable uses the same defaults. The environment variables `SANDBOX_NO_NET` and `SANDBOX_NO_DBUS` have no effect.
+
+The optional `env` mapping sets environment variables for the sandboxed program. Values are literal, so `$HOME` stays unexpanded. Use `KEY: ""` for an empty value. Sable always sets `SANDBOX` to the host path and `SANDBOX_NAME` to the sandbox name, overriding any profile values for these keys.
+
+On reopen, the saved assignments override the current host environment. Other variables are inherited on each launch. **Avoid secrets in `env`** because Sable stores these values in plain text in `config.yaml` and passes them as Bubblewrap arguments.
+
+### Starting program and directory
+
+Two optional top-level fields choose where and what the sandbox starts. Both are saved with the sandbox and reused on reopen.
+
+```yaml
+match_name: '^dev-[0-9]+$'
+ch_dir: ~/work
+exec: [nvim, .]
+```
+
+- `ch_dir` is the directory to start in, as an absolute sandbox path. A leading `~` expands to your home directory. It replaces the usual translation of the current host directory, so the directory must exist inside the sandbox or Bubblewrap fails to start.
+- `exec` is the program to run when the command line names none. A string names a single program and is never split. Use a list to pass arguments, for example `exec: [bash, -l]`.
+
+When you create a sandbox with a program on the command line, Sable saves it in `config.yaml` in place of the profile's `exec`. Reopening without a program runs the saved one again, so `sbl demo herdr server` followed later by `sbl demo` starts `herdr server` both times. A program given on reopen runs once and leaves the saved one unchanged. Arguments that are not valid UTF-8 are not saved, and Sable prints a notice. A program on the command line still starts in `ch_dir`. With nothing saved, Sable runs `$SHELL`, then `/bin/sh`.
+
+The `layout` mapping has three optional fields. Sable excludes paths in `hide.src` during discovery, applies `auto` to eligible directories, then applies the mounts in `extra` in the order listed. This example makes automatic mounts read-only and exposes selected paths inside a temporary home directory.
+
+```yaml
+match_name: '^demo$'
+layout:
+  auto:
+    type: ro-bind
+    root: /
+  hide:
+    src: [/boot, /mnt, /srv]
+  extra:
+    - type: tmpfs
+      dst: "~"
+    - type: overlay
+      src: [~/toto, ~/tools]
+      dst: [~/current/toto, ~/current/tools]
+    - type: bind
+      src:
+        - ~/shared
+        - ~/.cargo
+    - type: ro-bind
+      src: ~/.config
+    - type: file
+      src: ~/template.txt
+      dst: ~/notes.txt
+```
+
+Save the profile as `profile.yaml` and adjust the paths for your machine. The launcher reads each `src` on the host even when an earlier mount hides it inside the sandbox.
+
+In `layout.extra`, each `src`, `dst` and `user` path must resolve to an absolute path without `..`. Sable expands a leading `~/` using the host's `HOME` when creating the sandbox. Quote `"~"` for the home directory itself because YAML treats a bare `~` as null. Shell variables and `~username` are unsupported.
+
+`layout.auto.root` selects the host directory that appears as `/` in the sandbox. It defaults to `/`. Use an existing absolute directory or a path starting with `~/`. For example, with `root: /home`, the host path `/home/example` appears at `/example`. A working directory inside the root is translated the same way. Outside it, commands start at `/`.
+
+An alternate root must supply the program and its libraries, either in the directory itself or through `layout.extra`. Sable still sets up runtime filesystems and session mounts. Paths in `hide.src`, `extra.src`, `diff` and `merge` refer to the host. An explicit `dst` refers to the sandbox.
+
+`layout.auto.type` affects only automatically discovered directories on filesystems that Sable considers overlayable. Other filesystems stay read-only. If you specify `layout.auto`, it must be a mapping with a `type` field. Omitting `auto` entirely selects `overlay` with root `/`. Sable saves the root and resolved mounts when it creates a sandbox.
+
+| `layout.auto.type` | Effect |
+|---|---|
+| `overlay` (default) | Writes go to the sandbox and can be reviewed with `diff` and applied with `merge`. |
+| `ro-bind` | The sandbox can read host files. Writes through these mounts fail. |
+| `bind` | **Writes and deletions affect the host immediately.** They bypass `diff` and `merge`. |
+
+Both `src` and `dst` accept a single path or a nonempty list. The launcher pairs paths in order, so the two fields must contain the same number of paths when both are given. Omit `dst` to keep each source at its original path.
+
+`layout.hide.src` accepts a single absolute path such as `/srv` or a nonempty list. Each exclusion covers the path and its descendants. Missing paths are harmless. Explicit mounts can still expose a hidden path.
+
+The following mount types are available under `layout.extra`.
+
+- `tmpfs` mounts an empty writable directory at each `dst` (`src` is an alias). Its contents disappear on exit.
+- `overlay` gives the sandbox a copy-on-write view of an existing host directory. Changes are saved under the original source path. Use that path with `diff -f` and `merge -f`.
+- **`bind` shares a writable host path.** Writes and deletions affect the host immediately. Only use profiles you trust.
+- `ro-bind` shares a host file or directory read-only.
+- `file` copies a regular host file to `dst` on each launch. Place the copy under `tmpfs` for a disposable copy. In an overlay, it becomes a saved change. Under a writable `bind`, the copy writes to the host and the launcher rejects copying a file onto itself.
+
+```sh
+sbl demo -p profile.yaml bash
+sbl demo
+sbl demo ls /home/erebe/current
+sbl diff demo -f /home/erebe/toto
+```
+
+### Reopen a sandbox
+
+The first launch saves the discovered filesystem layout and the resolved profile in `$SANDBOX_ROOT/NAME/config.yaml`. This includes the mount order, XDG paths, picker selections and their destinations. Later launches reuse those mounts and overlay changes even if the original profile changes or disappears. Passing `-p` again prints a notice and leaves the saved layout unchanged. Use a new name for a different layout.
+
+Each launch starts a new process. Temporary filesystems start empty. The launcher refreshes desktop sockets, GPU access, DNS and OpenSSH configuration for the current session. If a mount hides your working directory, Bubblewrap chooses a fallback directory. A missing required source or unreadable layout stops the launch.
+
+During development, the `config.yaml` format may change. If a saved layout is incompatible, use a new sandbox name.
+
+### Pick directories on first launch
+
+Use `user` in place of `src` or `xdg` on an `overlay`, `bind` or `ro-bind` entry. Supply one directory such as `~/progs` or a nonempty list. Each entry opens one Ratatui picker for the immediate subdirectories of all its roots. Files and symlinks are skipped.
+
+```yaml
+match_name: '^demo$'
+layout:
+  extra:
+    - type: tmpfs
+      dst: /home/erebe
+    - type: overlay
+      user: [/home/erebe/progs, /home/erebe/projects]
+      dst: /home/erebe/work
+    - type: ro-bind
+      user: /home/erebe/Documents
+```
+
+Type to fuzzy search, move with **↑/↓**, and mark multiple folders with **Space** or **Tab**. Marks survive filtering. **Ctrl-U** clears the filter. **Enter** accepts the marked folders or the highlighted folder if none are marked. **Ctrl-D** skips the entry. **Esc** or **Ctrl-C** cancels the launch before opening the sandbox. Selection requires a terminal on stdin and stderr. An empty set of candidates is skipped.
+
+A single `dst` applies to every selection. Selecting `/home/erebe/progs/sable` above mounts it at `/home/erebe/work/sable`. Two selections in one picker cannot share a destination. Without `dst`, selected folders keep their original paths.
+
+The launcher omits the source roots from automatic mounts. Other explicit mounts can still expose those paths. Reopening skips the picker. Saved overlay changes stay associated with the original host paths.
+
+### XDG program directories
+
+For `overlay`, `bind` and `ro-bind`, use an `xdg` list of program names in place of `src` and `dst`.
+
+```yaml
+match_name: '^demo$'
+layout:
+  extra:
+    - type: tmpfs
+      dst: /home/erebe
+    - type: overlay
+      xdg: [fish, nvim]
+    - type: ro-bind
+      xdg: [fontconfig]
+```
+
+For each name, the launcher mounts the existing configuration, data, state and cache directories at their original paths. For Fish the defaults are `~/.config/fish`, `~/.local/share/fish`, `~/.local/state/fish` and `~/.cache/fish`. Absolute values of `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` override these roots.
+
+Expansion happens in place, in program order. Missing directories are skipped. To expose only one directory, use an explicit `src`.
+
+## Storage and visibility
+
+The store defaults to `/workspaces`. Set `SANDBOX_ROOT` to change it, for example to `/var/tmp/sandboxes-$UID`. Pass `--sandbox-root DIR` to override it for one invocation. Use a dedicated private directory owned by your user (mode 0700). The launcher creates missing directories when starting a named sandbox. The backing filesystem must support OverlayFS upper layers. The store should be outside your working tree and any shared runtime directories.
+
+With the default store, `sbl demo` sets `SANDBOX=/workspaces/demo` and `SANDBOX_NAME=demo`. Under the host path, `upper/` mirrors saved changes and deletion markers. The kernel manages `work/`. The `.created` timestamp records creation or the last successful full merge. Both implementations use `.lock` for coordination.
+
+- Sable automatically adds the active store (`/workspaces` by default) to the sandbox's hidden paths. Use `layout.hide.src` for additional paths such as `/boot`, `/mnt` or `/srv`.
+- The launcher splits directories around nested mounts and the store. Entries created directly in reconstructed directories such as `/` are temporary. Small standalone files there are copied into RAM. Large ones and unsupported filesystems are mounted read-only.
+- `/tmp` and `/run` are temporary, with selected runtime mounts for desktop applications. OpenSSH configuration drop-ins under `/etc/ssh/ssh_config.d` are temporary copies.
+- Each run gets a private, writable `$XDG_RUNTIME_DIR` (mode `0700`). The launcher mounts existing top-level host entries read-only at startup, except for `dconf` and JetBrains paths `air-ahp-*` and `jb.station.ij.*`. New top-level entries stay local to the session that creates them. Desktop applications can still change host settings through the session bus when it is shared.
+
+**Use this for filesystem experiments with trusted commands.** Programs can still read your home directory, including SSH keys, and inherit environment variables. Host sockets, the network and GPU devices may be available. A read-only socket mount still permits communication.
+
+## Merge behavior
+
+Use `sbl diff demo --filter "$HOME/progs"` to review changes to that path and its descendants. Apply the same selection with `sbl merge demo --filter "$HOME/progs"`. A filter can also select a single file. Matching respects path boundaries, so `/src` excludes `/src-old`. A partial merge leaves the sandbox-wide conflict timestamp unchanged to protect edits outside the filter.
+
+The lower filesystem stays live. A diff shows upper-layer entries relative to the current host, so host changes can affect the result. The merge checks write permissions and uses modification times to detect newer host files, including descendants of deleted or replaced directories. Preserved timestamps and host-side deletions can escape detection. Directory metadata changes alone are omitted. Overlay redirects and metadata-only copies prevent merging.
+
+Merges are **non-atomic**. Replacements are removed before copying, and ordinary deletions run after a successful copy. A failure can leave partial changes. The copy uses a NUL-delimited rsync file list and skips extended attributes and ACLs. The saved overlay remains available after merging. Review `diff` before merging again.
+
+## Development
+
+See [How Sable launches a sandbox](docs/launch.md) for diagrams of sandbox creation, reopening, and Bubblewrap execution. [`docs/architecture.html`](docs/architecture.html) shows how the commands, the sandbox store and the host filesystem fit together; open it in a browser.
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo test -- --include-ignored
+```
+
+The last command also runs real Bubblewrap sessions. These tests require a checkout on an overlay-compatible filesystem outside `/tmp` and other hidden or temporary locations. They use a temporary sandbox store and exercise merges only on test fixtures.

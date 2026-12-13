@@ -1,0 +1,1777 @@
+//! Exercise the real CLI and disk format. Host writes are confined to temporary fixtures.
+
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::fs::symlink,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    time::{Duration, SystemTime},
+};
+use tempfile::{TempDir, tempdir};
+
+struct Fixture {
+    dir: TempDir,
+    store: PathBuf,
+    host: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempdir().unwrap();
+        let store = dir.path().join("store");
+        let host = dir.path().join("host");
+        fs::create_dir(&host).unwrap();
+        Self { dir, store, host }
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_sbl"));
+        cmd.env("SANDBOX_ROOT", &self.store)
+            .env("XDG_CONFIG_HOME", self.dir.path().join("config"));
+        cmd
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.command().args(args).output().unwrap();
+        success(output)
+    }
+
+    fn err(&self, args: &[&str]) -> String {
+        let output = self.command().args(args).output().unwrap();
+        assert!(!output.status.success(), "unexpected success: {args:?}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    }
+
+    // Use the layout produced by the shell script, with a temporary host subtree.
+    fn populate(&self) -> PathBuf {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&self.store)
+            .unwrap();
+        let sandbox = self.store.join("demo");
+        let upper = sandbox
+            .join("upper")
+            .join(self.host.strip_prefix("/").unwrap());
+        fs::create_dir_all(&upper).unwrap();
+        fs::create_dir(sandbox.join("work")).unwrap();
+        fs::write(sandbox.join(".created"), b"").unwrap();
+        upper
+    }
+}
+
+fn success(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn sandbox_root_flag_overrides_the_environment() {
+    let f = Fixture::new();
+    f.populate();
+    assert_eq!(f.ok(&["list"]), "demo\n");
+    let other = f.dir.path().join("other");
+    let output = f
+        .command()
+        .arg("--sandbox-root")
+        .arg(&other)
+        .arg("list")
+        .output()
+        .unwrap();
+    assert_eq!(success(output), "");
+    let output = f
+        .command()
+        .args(["list", "--sandbox-root"])
+        .arg(&other)
+        .output()
+        .unwrap();
+    assert_eq!(success(output), "");
+    assert!(!other.exists());
+}
+
+#[test]
+fn profile_option_is_visible_only_in_launch_help() {
+    let f = Fixture::new();
+    for args in [
+        &["--help"][..],
+        &["list", "--help"],
+        &["diff", "--help"],
+        &["merge", "--help"],
+        &["remove", "--help"],
+        &["stop", "--help"],
+        &["logs", "--help"],
+    ] {
+        let help = f.ok(args);
+        assert!(
+            !help.contains("-p") && !help.contains("--profile"),
+            "{help}"
+        );
+    }
+    let help = f.ok(&["launch", "--help"]);
+    assert!(help.contains("-p, --profile <NAME_OR_FILE>"), "{help}");
+    assert!(help.contains("-d, --detach"), "{help}");
+    assert!(!f.ok(&["--help"]).contains("--detach"));
+    assert!(f.ok(&["--help"]).contains("sbl launch -d demo my-server"));
+}
+
+#[test]
+fn list_and_remove_aliases_are_visible_and_work() {
+    let help = Fixture::new().ok(&["--help"]);
+    for (command, aliases) in [("list", "[alias: ls]"), ("remove", "[aliases: rm, delete]")] {
+        assert!(
+            help.lines().any(|line| {
+                line.split_whitespace().next() == Some(command) && line.contains(aliases)
+            }),
+            "{help}"
+        );
+    }
+    for remove in ["remove", "rm", "delete"] {
+        let f = Fixture::new();
+        f.populate();
+        assert_eq!(f.ok(&["ls"]), "demo\n");
+        f.ok(&[remove, "demo"]);
+        assert_eq!(f.ok(&["list"]), "");
+    }
+}
+
+#[test]
+fn management_commands_require_subcommand_syntax() {
+    let f = Fixture::new();
+    f.populate();
+    for flag in ["--list", "--ls", "--diff", "--merge", "--remove", "--rm"] {
+        let err = f.err(&[flag, "demo"]);
+        assert!(
+            err.contains(&format!("unexpected argument '{flag}'")),
+            "{err}"
+        );
+    }
+    f.err(&["other", "rm", "demo"]);
+    assert_eq!(f.ok(&["list"]), "demo\n");
+    assert_eq!(f.ok(&["diff", "demo"]), "");
+    assert_eq!(f.ok(&["merge", "demo", "-y"]), "nothing to merge\n");
+    f.ok(&["rm", "demo"]);
+    assert_eq!(f.ok(&["list"]), "");
+}
+
+#[test]
+fn launch_requires_a_name_before_opening_a_profile_or_store() {
+    let f = Fixture::new();
+    for args in [
+        &["launch"][..],
+        &["-p", "missing.yaml"],
+        &["launch", "--profile", "missing.yaml"],
+    ] {
+        assert!(f.err(args).contains("<NAME>"));
+    }
+    assert!(!f.store.exists());
+}
+
+#[test]
+fn rejects_ambiguous_commands_and_unsafe_names() {
+    let f = Fixture::new();
+    for name in [".", "..", "/", "a/b", "../other", ""] {
+        for command in ["diff", "merge", "rm"] {
+            f.err(&[command, name]);
+        }
+        f.err(&[name, "true"]);
+    }
+    f.err(&["merge", "demo", "rm", "demo"]);
+    f.err(&["list", "true"]);
+    for flag in ["-n", "--name", "--no-net", "--no-dbus"] {
+        f.err(&[flag, "demo"]);
+        f.err(&["launch", flag, "demo"]);
+    }
+    f.err(&["list", "--filter", "/"]);
+    f.err(&["diff", "demo", "-y"]);
+    f.err(&["-f", "true"]);
+    f.err(&["--filter", "/", "list"]);
+    f.err(&["--filter", "/", "true"]);
+    for command in ["diff", "merge"] {
+        for path in ["relative", "/some/../path"] {
+            let err = f.err(&[command, "demo", "--filter", path]);
+            assert!(err.contains("expected an absolute path"));
+        }
+    }
+    assert!(!f.store.exists());
+}
+
+#[test]
+fn refuses_symlinks_and_locked_sandboxes() {
+    let f = Fixture::new();
+    f.populate();
+    symlink(f.store.join("demo"), f.store.join("alias")).unwrap();
+    f.err(&["rm", "alias"]);
+    let lock = fs::File::create(f.store.join("demo/.lock")).unwrap();
+    lock.lock().unwrap();
+    for args in [
+        &["merge", "demo", "-y"][..],
+        &["rm", "demo"],
+        &["demo", "true"],
+    ] {
+        assert!(f.err(args).contains("busy"));
+    }
+    assert_eq!(f.ok(&["list"]), "demo\n");
+    assert_eq!(f.ok(&["diff", "demo"]), "");
+    drop(lock);
+    f.ok(&["rm", "demo"]);
+    assert_eq!(f.ok(&["list"]), "");
+}
+
+#[test]
+fn diff_filter_selects_a_directory_or_file_and_defaults_to_root() {
+    let f = Fixture::new();
+    let upper = f.populate();
+    fs::create_dir(f.host.join("project")).unwrap();
+    fs::create_dir(upper.join("project")).unwrap();
+    for file in ["project/a", "project/b", "project-old"] {
+        fs::write(upper.join(file), "new").unwrap();
+    }
+    let diff = |path: &str| f.ok(&["diff", "demo", "-f", path]);
+    let base = f.host.to_str().unwrap();
+    let subtree = format!("A {base}/project/a\nA {base}/project/b\n");
+    assert_eq!(diff(&format!("{base}/project")), subtree);
+    assert_eq!(
+        diff(&format!("{base}/project/a")),
+        format!("A {base}/project/a\n")
+    );
+    assert_eq!(diff(&format!("{base}/missing")), "");
+    assert_eq!(diff("/"), format!("{subtree}A {base}/project-old\n"));
+    assert_eq!(f.ok(&["diff", "demo"]), diff("/"));
+}
+
+#[test]
+fn merge_filter_selects_a_subtree_and_preserves_other_conflicts() {
+    let f = Fixture::new();
+    let upper = f.populate();
+    let stamp = f.store.join("demo/.created");
+    let baseline = SystemTime::UNIX_EPOCH + Duration::from_secs(60);
+    fs::File::open(&stamp)
+        .unwrap()
+        .set_modified(baseline)
+        .unwrap();
+    fs::create_dir_all(upper.join("project/sub")).unwrap();
+    fs::write(upper.join("project/sub/file"), "selected").unwrap();
+    fs::write(upper.join("project-old"), "excluded").unwrap();
+    fs::write(f.host.join("project-old"), "host").unwrap();
+
+    let prefix = f.host.join("project");
+    let output = f.ok(&["merge", "demo", "-f", prefix.to_str().unwrap(), "-y"]);
+    assert!(output.contains("merged 3 change(s)"));
+    assert_eq!(
+        fs::read_to_string(prefix.join("sub/file")).unwrap(),
+        "selected"
+    );
+    assert_eq!(
+        fs::read_to_string(f.host.join("project-old")).unwrap(),
+        "host"
+    );
+    assert_eq!(fs::metadata(stamp).unwrap().modified().unwrap(), baseline);
+    assert!(f.err(&["merge", "demo", "-y"]).contains("project-old"));
+}
+
+#[test]
+fn merge_filter_skips_unrelated_overlay_errors_and_handles_no_matches() {
+    let f = Fixture::new();
+    let upper = f.populate();
+    fs::create_dir(upper.join("unrelated")).unwrap();
+    xattr::set(upper.join("unrelated"), "user.overlay.redirect", b"other").unwrap();
+    fs::write(upper.join("file"), "selected").unwrap();
+    let merge = |name| {
+        let path = f.host.join(name);
+        f.ok(&["merge", "demo", "--filter", path.to_str().unwrap(), "-y"])
+    };
+    assert_eq!(merge("missing"), "nothing to merge\n");
+    assert!(!f.host.join("file").exists());
+    assert!(merge("file").contains("merged 1 change(s)"));
+    assert_eq!(fs::read_to_string(f.host.join("file")).unwrap(), "selected");
+    assert!(!f.host.join("unrelated").exists());
+}
+
+#[test]
+fn filtered_deletion_does_not_replace_an_opaque_parent() {
+    let f = Fixture::new();
+    let upper = f.populate();
+    xattr::set(&upper, "user.overlay.opaque", b"y").unwrap();
+    fs::write(f.host.join("keep"), "host").unwrap();
+    let target = f.host.join("delete");
+    fs::write(&target, "old").unwrap();
+    fs::write(upper.join("delete"), "").unwrap();
+    xattr::set(upper.join("delete"), "user.overlay.whiteout", b"y").unwrap();
+
+    f.ok(&["merge", "demo", "-f", target.to_str().unwrap(), "-Fy"]);
+    assert!(!target.exists());
+    assert_eq!(fs::read_to_string(f.host.join("keep")).unwrap(), "host");
+}
+
+#[test]
+fn checks_conflicts_and_requires_explicit_confirmation() {
+    let f = Fixture::new();
+    let upper = f.populate();
+    let file = f.host.join("file name");
+    fs::write(&file, "host").unwrap();
+    fs::File::open(&file)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(60))
+        .unwrap();
+    fs::write(upper.join("file name"), "edit").unwrap();
+    fs::write(upper.join("another"), "new").unwrap();
+    assert!(f.err(&["merge", "demo", "-y"]).contains("nothing merged"));
+    f.err(&["merge", "demo", "-f"]);
+    f.err(&["merge", "demo", "-fy"]);
+    assert!(
+        f.err(&["merge", "demo", "--force"])
+            .contains("not a terminal")
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "host");
+    assert!(!f.host.join("another").exists());
+    f.ok(&["merge", "demo", "-Fy"]);
+    assert_eq!(fs::read_to_string(file).unwrap(), "edit");
+    assert_eq!(fs::read_to_string(f.host.join("another")).unwrap(), "new");
+}
+
+#[test]
+fn distinguishes_opaque_directories_from_whiteout_hints() {
+    let f = Fixture::new();
+    let upper = f.populate();
+    for name in ["opaque", "normal"] {
+        fs::create_dir(f.host.join(name)).unwrap();
+        fs::create_dir(upper.join(name)).unwrap();
+    }
+    xattr::set(upper.join("opaque"), "user.overlay.opaque", b"y").unwrap();
+    xattr::set(upper.join("normal"), "user.overlay.opaque", b"x").unwrap();
+    let deleted = upper.join("normal/deleted");
+    fs::write(&deleted, "").unwrap();
+    xattr::set(&deleted, "user.overlay.whiteout", b"y").unwrap();
+    let diff = f.ok(&["diff", "demo"]);
+    assert_eq!(
+        diff,
+        format!(
+            "D {}/normal/deleted\nR {}/opaque/\n",
+            f.host.display(),
+            f.host.display()
+        )
+    );
+    xattr::set(upper.join("normal"), "user.overlay.redirect", b"other").unwrap();
+    assert!(f.err(&["merge", "demo", "-Fy"]).contains("redirect"));
+    assert!(f.host.join("opaque").exists());
+}
+
+#[test]
+fn replaces_links_without_changing_their_targets() {
+    let f = Fixture::new();
+    let external = f.dir.path().join("external");
+    fs::create_dir(&external).unwrap();
+    fs::write(external.join("untouched"), "intact").unwrap();
+    symlink(&external, f.host.join("link")).unwrap();
+    let upper = f.populate();
+    fs::write(upper.join("link"), "replacement").unwrap();
+    symlink("link", upper.join("other")).unwrap();
+    f.ok(&["merge", "demo", "-y"]);
+    assert_eq!(
+        fs::read_to_string(f.host.join("other")).unwrap(),
+        "replacement"
+    );
+    assert_eq!(
+        fs::read_to_string(external.join("untouched")).unwrap(),
+        "intact"
+    );
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn named_run_preserves_arguments_and_exit_status() {
+    let f = Fixture::new();
+    let output = f
+        .command()
+        .args([
+            "demo",
+            "sh",
+            "-c",
+            r#"printf '%s' "$SANDBOX $1 $2"; exit 42"#,
+            "sh",
+            "--list",
+            "a b",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(42));
+    assert_eq!(
+        output.stdout,
+        format!("{}/demo --list a b", f.store.display()).as_bytes()
+    );
+    assert_eq!(f.ok(&["list"]), "demo\n");
+    f.ok(&["rm", "demo"]);
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn named_sandbox_holds_lock_until_the_command_exits() {
+    let f = Fixture::new();
+    let mut child = f
+        .command()
+        .args(["launch", "demo", "sh", "-c", "echo ready; read line"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready, "ready\n");
+    assert!(f.err(&["rm", "demo"]).contains("busy"));
+    assert!(f.err(&["demo", "-p", "missing.yaml"]).contains("busy"));
+    writeln!(child.stdin.take().unwrap(), "done").unwrap();
+    assert!(child.wait().unwrap().success());
+    f.ok(&["rm", "demo"]);
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn stop_signal_reaches_the_program_and_sbl_waits_for_its_cleanup() {
+    use rustix::process::{Pid, Signal, kill_process};
+    let f = Fixture::new();
+    let mut child = f
+        .command()
+        .args([
+            "launch",
+            "demo",
+            "sh",
+            "-c",
+            "trap 'echo cleaned up; exit 3' TERM; echo ready; while :; do sleep 0.1; done",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    // Signal sbl alone, as 'sbl stop' does through systemd.
+    let pid = Pid::from_raw(child.id() as i32).unwrap();
+    kill_process(pid, Signal::TERM).unwrap();
+    line.clear();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line, "cleaned up\n");
+    assert_eq!(child.wait().unwrap().code(), Some(3));
+    f.ok(&["rm", "demo"]);
+}
+
+#[test]
+#[ignore = "requires the checkout to be on an overlay-compatible filesystem outside /tmp"]
+fn named_sandbox_round_trip() {
+    let f = Fixture::new();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let host = dir.path();
+    fs::write(host.join("delete"), "old").unwrap();
+    fs::write(host.join("modify"), "old").unwrap();
+    fs::create_dir(host.join("replace")).unwrap();
+    fs::write(host.join("replace/old"), "old").unwrap();
+    let run = |cmd: &str| {
+        success(
+            f.command()
+                .current_dir(host)
+                .args(["demo", "sh", "-ec", cmd])
+                .output()
+                .unwrap(),
+        )
+    };
+    run(r#"
+        test "$(findmnt -rn -o FSTYPE -T .)" = overlay
+        test "$SANDBOX" = "$SANDBOX_ROOT/demo"
+        test ! -e "$SANDBOX"
+        printf new > modify
+        printf added > 'new file'
+        unlink delete
+        unlink replace/old
+        rmdir replace
+        mkdir replace
+        printf new > replace/new
+    "#);
+    assert_eq!(run("cat modify"), "new");
+    assert_eq!(fs::read_to_string(host.join("modify")).unwrap(), "old");
+    assert!(host.join("delete").exists());
+    let diff = f.ok(&["diff", "demo"]);
+    let path = host.display();
+    assert_eq!(
+        diff,
+        format!(
+            "D {path}/delete\nM {path}/modify\nA {path}/new file\nR {path}/replace/\nA {path}/replace/new\n"
+        )
+    );
+    f.ok(&["merge", "demo", "-y"]);
+    assert_eq!(fs::read_to_string(host.join("modify")).unwrap(), "new");
+    assert!(!host.join("delete").exists());
+    assert!(host.join("replace/new").exists());
+    assert!(!host.join("replace/old").exists());
+    f.ok(&["rm", "demo"]);
+}
+
+#[test]
+#[ignore = "requires an overlay-compatible filesystem outside /tmp"]
+fn auto_mount_policy_persists_and_leaves_extra_mounts_alone() {
+    let f = Fixture::new();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let profile = f.dir.path().join("auto.yaml");
+    let file = dir.path().join("note");
+    for mode in ["overlay", "ro-bind", "bind"] {
+        fs::write(&file, "host").unwrap();
+        fs::write(
+            &profile,
+            format!(
+                "match_name: '.*'
+layout:
+  auto:
+    type: {mode}
+  extra:
+    - type: ro-bind
+      src: {}
+      dst: /explicit
+",
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        let run = |first: bool, script: &str| {
+            let mut cmd = f.command();
+            cmd.current_dir(dir.path()).arg(mode);
+            if first {
+                cmd.arg("-p").arg(&profile);
+            }
+            success(cmd.args(["sh", "-ec", script]).output().unwrap())
+        };
+        let write = if mode == "ro-bind" {
+            "if printf changed > note; then exit 1; fi"
+        } else {
+            "printf changed > note"
+        };
+        run(true, write);
+        fs::remove_file(&profile).unwrap();
+        assert_eq!(
+            run(false, "if touch /explicit/other; then exit 1; fi; cat note"),
+            if mode == "ro-bind" { "host" } else { "changed" }
+        );
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            if mode == "bind" { "changed" } else { "host" }
+        );
+        assert_eq!(f.ok(&["diff", mode]).is_empty(), mode != "overlay");
+    }
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn auto_root_maps_host_paths_to_sandbox_root_and_survives_reopen() {
+    let f = Fixture::new();
+    let project = f.host.join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(f.host.join("marker"), "from root").unwrap();
+    fs::write(f.host.join("hidden"), "private").unwrap();
+    symlink("project/note", f.host.join("link")).unwrap();
+    let file = f.dir.path().join("root.yaml");
+    // Supply just the tools and libraries required by the test shell.
+    let tools = ["/bin", "/lib", "/lib64", "/usr"]
+        .into_iter()
+        .filter(|path| std::path::Path::new(path).exists())
+        .collect::<Vec<_>>()
+        .join(", ");
+    for mode in ["overlay", "ro-bind", "bind"] {
+        fs::write(project.join("note"), "original").unwrap();
+        fs::write(
+            &file,
+            format!(
+                "match_name: '.*'
+layout:
+  auto:
+    root: '{}'
+    type: {mode}
+  hide:
+    src: '{}/hidden'
+  extra:
+    - type: ro-bind
+      src: [{tools}]
+",
+                f.host.display(),
+                f.host.display()
+            ),
+        )
+        .unwrap();
+        let run = |first: bool, script: &str| {
+            let mut cmd = f.command();
+            cmd.arg(mode);
+            if first {
+                cmd.arg("-p").arg(&file).current_dir(&project);
+            }
+            success(cmd.args(["/bin/sh", "-ec", script]).output().unwrap())
+        };
+        let check = r#"
+            test "$PWD" = /project
+            test "$(cat /marker)" = "from root"
+            test "$(cat /link)" = original
+            test ! -e /hidden
+            test ! -e /etc/passwd
+        "#;
+        let write = if mode == "ro-bind" {
+            "if printf changed > note; then exit 1; fi"
+        } else {
+            "printf changed > note"
+        };
+        run(true, &format!("{check}\n{write}"));
+        fs::remove_file(&file).unwrap();
+        assert_eq!(
+            run(false, "test \"$PWD\" = /; cat /project/note"),
+            if mode == "ro-bind" {
+                "original"
+            } else {
+                "changed"
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(project.join("note")).unwrap(),
+            if mode == "bind" {
+                "changed"
+            } else {
+                "original"
+            }
+        );
+        if mode == "overlay" {
+            assert_eq!(
+                f.ok(&["diff", mode]),
+                format!("M {}/note\n", project.display())
+            );
+            f.ok(&["merge", mode, "-y"]);
+            assert_eq!(fs::read_to_string(project.join("note")).unwrap(), "changed");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires an overlay-compatible filesystem outside /tmp"]
+fn automatic_bind_rejects_copying_a_file_onto_itself() {
+    let f = Fixture::new();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let file = dir.path().join("note");
+    fs::write(&file, "original").unwrap();
+    let profile = f.dir.path().join("copy.yaml");
+    fs::write(
+        &profile,
+        format!(
+            "match_name: '.*'
+layout:
+  auto:
+    type: bind
+  extra:
+    - type: file
+      src: {}
+",
+            file.display()
+        ),
+    )
+    .unwrap();
+    let err = f.err(&["demo", "-p", profile.to_str().unwrap(), "true"]);
+    assert!(err.contains("would truncate its source"), "{err}");
+    assert_eq!(fs::read_to_string(file).unwrap(), "original");
+    assert!(!f.store.exists());
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn session_mounts_do_not_restore_the_sandbox_store() {
+    let f = Fixture::new();
+    for _ in 0..2 {
+        success(
+            f.command()
+                .env("XDG_RUNTIME_DIR", f.dir.path())
+                .args([
+                    "demo",
+                    "sh",
+                    "-ec",
+                    r#"
+                    test -d "$XDG_RUNTIME_DIR/host"
+                    test ! -e "$SANDBOX_ROOT"
+                    test ! -e "$SANDBOX"
+                "#,
+                ])
+                .output()
+                .unwrap(),
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn hide_excludes_paths_from_discovery_and_survives_reopen() {
+    let f = Fixture::new();
+    let file = f.dir.path().join("hide.yaml");
+    fs::write(
+        &file,
+        "match_name: '.*'
+layout:
+  hide:
+    src: [/var, /boot, /mnt, /srv, /workspaces, /sys, /etc/ssh/ssh_config.d]
+  extra:
+    - type: ro-bind
+      src: /var
+      dst: /explicit
+",
+    )
+    .unwrap();
+    let check = r#"
+        for path in /boot /mnt /srv /workspaces /var /sys /etc/ssh/ssh_config.d; do
+            test ! -e "$path"
+        done
+        test -d /explicit
+    "#;
+    f.ok(&["demo", "-p", file.to_str().unwrap(), "sh", "-ec", check]);
+    fs::remove_file(file).unwrap();
+    f.ok(&["demo", "sh", "-ec", check]);
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn profile_environment_is_restored_without_saving_inherited_values() {
+    let f = Fixture::new();
+    let file = f.dir.path().join("env.yaml");
+    fs::write(
+        &file,
+        r#"
+match_name: '.*'
+env:
+  key: "value"
+  EDITOR: nvim
+  SBL_TEST: override
+  SBL_LITERAL: '$HOME a=b=c'
+  SBL_EMPTY: ""
+  SANDBOX: ignored
+  SANDBOX_NAME: ignored
+"#,
+    )
+    .unwrap();
+    let run = |first: bool, inherited: &str| {
+        let mut cmd = f.command();
+        cmd.env("SBL_TEST", inherited)
+            .env("SBL_INHERITED", inherited)
+            .env_remove("SBL_EMPTY")
+            .arg("demo");
+        if first {
+            cmd.arg("-p").arg(&file);
+        }
+        success(
+            cmd.args([
+                "sh",
+                "-ec",
+                r#"
+            test "$SANDBOX" = "$SANDBOX_ROOT/demo"
+            test "$SANDBOX_NAME" = demo
+            test "$key" = value
+            test "$EDITOR" = nvim
+            test "$SBL_TEST" = override
+            test "$SBL_LITERAL" = '$HOME a=b=c'
+            test "${SBL_EMPTY-unset}" = ''
+            printf %s "$SBL_INHERITED"
+        "#,
+            ])
+            .output()
+            .unwrap(),
+        )
+    };
+    assert_eq!(run(true, "host-first"), "host-first");
+    fs::remove_file(file.as_path()).unwrap();
+    assert_eq!(run(false, "host-second"), "host-second");
+    let saved = fs::read_to_string(f.store.join("demo/config.yaml")).unwrap();
+    assert!(saved.lines().any(|line| line == "mounts:"));
+    assert!(!saved.contains("SBL_INHERITED"));
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn isolation_defaults_to_false_and_survives_reopen() {
+    use std::os::unix::net::UnixListener;
+
+    let fixture = Fixture::new();
+    let runtime = tempfile::tempdir_in("/tmp").unwrap();
+    let _bus = UnixListener::bind(runtime.path().join("bus")).unwrap();
+    let host_net = fs::read_link("/proc/self/ns/net").unwrap();
+    let profiles = fixture.dir.path().join("config/sable/profile.d");
+    fs::create_dir_all(&profiles).unwrap();
+    let profile = profiles.join("dev.yaml");
+    for (name, yaml, private_net, hidden_bus) in [
+        ("open", Some("no_net: false\nno_dbus: false"), false, false),
+        ("network", Some("no_net: true"), true, false),
+        ("dbus", Some("no_dbus: true"), false, true),
+        ("both", Some("no_net: true\nno_dbus: true"), true, true),
+        ("default", Some("layout: {}"), false, false),
+        ("no-profile", None, false, false),
+    ] {
+        for first_launch in [true, false] {
+            let mut cmd = fixture.command();
+            if first_launch {
+                cmd.arg(name);
+                if let Some(yaml) = yaml {
+                    fs::write(&profile, format!("match_name: '.*'\n{yaml}")).unwrap();
+                    cmd.args(["-p", "dev"]);
+                }
+            } else {
+                if yaml.is_some() {
+                    fs::remove_file(&profile).unwrap();
+                }
+                cmd.args(["launch", name]);
+            }
+            let out = success(
+                cmd.env("XDG_RUNTIME_DIR", runtime.path())
+                    .env("SANDBOX_NO_NET", "1")
+                    .env("SANDBOX_NO_DBUS", "1")
+                    .args([
+                        "sh",
+                        "-ec",
+                        r#"
+                        readlink /proc/self/ns/net
+                        if test -S "$XDG_RUNTIME_DIR/bus"; then echo visible; else echo hidden; fi
+                    "#,
+                    ])
+                    .output()
+                    .unwrap(),
+            );
+            let (network, bus) = out.trim().split_once('\n').unwrap();
+            assert_eq!(
+                std::path::Path::new(network) != host_net,
+                private_net,
+                "{name}"
+            );
+            assert_eq!(bus == "hidden", hidden_bus, "{name}");
+        }
+        fixture.ok(&["rm", name]);
+    }
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn new_sandbox_without_program_starts_the_shell() {
+    let f = Fixture::new();
+    let profiles = f.dir.path().join("config/sable/profile.d");
+    fs::create_dir_all(&profiles).unwrap();
+    fs::write(
+        profiles.join("dev.yaml"),
+        "match_name: '.*'\nlayout:\n  extra: [{type: tmpfs, dst: /dev-work}]",
+    )
+    .unwrap();
+    for (args, shell, expected) in [
+        (&["demo", "-p", "dev"][..], "/bin/bash", "/bin/bash"),
+        (&["launch", "another", "-p", "dev"], "", "/bin/sh"),
+    ] {
+        let mut child = f
+            .command()
+            .args(args)
+            .env("SHELL", shell)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"test -d /dev-work && echo \"$0\"\n")
+            .unwrap();
+        assert_eq!(success(child.wait_with_output().unwrap()).trim(), expected);
+    }
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn profile_exec_and_ch_dir_apply_without_a_program_and_survive_reopen() {
+    let f = Fixture::new();
+    let file = f.dir.path().join("exec.yaml");
+    fs::write(
+        &file,
+        r#"
+match_name: '.*'
+ch_dir: /exec-work
+exec: [sh, -c, 'printf "%s %s" "$PWD" "$0"', from-profile]
+layout:
+  extra: [{type: tmpfs, dst: /exec-work}]
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        f.ok(&["demo", "-p", file.to_str().unwrap()]),
+        "/exec-work from-profile"
+    );
+    fs::remove_file(&file).unwrap();
+    // The saved settings apply on reopen. A command-line program replaces exec but keeps ch_dir.
+    assert_eq!(f.ok(&["demo"]), "/exec-work from-profile");
+    assert_eq!(
+        f.ok(&["demo", "sh", "-c", "printf %s \"$PWD\""]),
+        "/exec-work"
+    );
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn reopening_without_a_program_runs_the_one_given_at_creation() {
+    let f = Fixture::new();
+    let profiles = f.dir.path().join("config/sable/profile.d");
+    fs::create_dir_all(&profiles).unwrap();
+    fs::write(
+        profiles.join("dev.yaml"),
+        "match_name: '.*'\nexec: [sh, -c, 'printf profile']",
+    )
+    .unwrap();
+    let created = ["demo", "sh", "-c", "printf %s \"$0\"", "from creation"];
+    assert_eq!(f.ok(&created), "from creation");
+    assert_eq!(f.ok(&["demo"]), "from creation");
+    // A later program runs once without replacing the saved one.
+    assert_eq!(f.ok(&["demo", "sh", "-c", "printf other"]), "other");
+    assert_eq!(f.ok(&["demo"]), "from creation");
+    // Without a program at creation, the profile's exec is saved instead.
+    assert_eq!(f.ok(&["another"]), "profile");
+    assert_eq!(f.ok(&["another"]), "profile");
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn merged_runtime_layout_preserves_desktop_access_and_hides_bus_on_request() {
+    use std::os::unix::net::UnixListener;
+
+    let fixture = Fixture::new();
+    let runtime = tempfile::tempdir_in("/tmp").unwrap();
+    let _bus = UnixListener::bind(runtime.path().join("bus")).unwrap();
+    let _wayland = UnixListener::bind(runtime.path().join("wayland-0")).unwrap();
+
+    fs::write(runtime.path().join("shared"), "host").unwrap();
+    let dconf = runtime.path().join("dconf");
+    for (restricted, existing) in [(false, false), (false, true), (true, true)] {
+        if existing {
+            fs::create_dir_all(&dconf).unwrap();
+            fs::write(dconf.join("user"), "host").unwrap();
+        }
+        let mut cmd = fixture.command();
+        cmd.env("XDG_RUNTIME_DIR", runtime.path());
+        if restricted {
+            let profile = fixture.dir.path().join("restricted.yaml");
+            fs::write(&profile, "match_name: '.*'\nno_dbus: true").unwrap();
+            cmd.args(["restricted", "-p"]).arg(profile);
+        } else {
+            cmd.arg("runtime");
+        }
+        let output = cmd
+            .args([
+                "sh",
+                "-ec",
+                r#"
+            test -S "$XDG_RUNTIME_DIR/wayland-0"
+            test "$(stat -c %a "$XDG_RUNTIME_DIR")" = 700
+            test ! -e "$XDG_RUNTIME_DIR/jb.station.ij.68.sock"
+            touch "$XDG_RUNTIME_DIR/jb.station.ij.68.sock"
+            if test -S "$XDG_RUNTIME_DIR/bus"; then
+                test "$(cat "$XDG_RUNTIME_DIR/shared")" = host
+                if echo changed > "$XDG_RUNTIME_DIR/shared"; then exit 1; fi
+            fi
+            mkdir -p "$XDG_RUNTIME_DIR/dconf"
+            test ! -e "$XDG_RUNTIME_DIR/dconf/user"
+            echo sandbox > "$XDG_RUNTIME_DIR/dconf/user"
+            if test -S "$XDG_RUNTIME_DIR/bus"; then echo visible; else echo hidden; fi
+        "#,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            success(output).trim(),
+            if restricted { "hidden" } else { "visible" }
+        );
+        assert!(!runtime.path().join("jb.station.ij.68.sock").exists());
+        if existing {
+            assert_eq!(fs::read_to_string(dconf.join("user")).unwrap(), "host");
+        } else {
+            assert!(!dconf.exists());
+        }
+    }
+    fixture.ok(&["rm", "runtime"]);
+    fixture.ok(&["rm", "restricted"]);
+}
+
+#[test]
+fn damaged_or_missing_config_does_not_silently_expose_default_mounts() {
+    let f = Fixture::new();
+    f.populate();
+    let path = f.store.join("demo/config.yaml");
+    assert!(f.err(&["demo", "true"]).contains("config.yaml"));
+    let profile = f.dir.path().join("default.yaml");
+    fs::write(&profile, "match_name: '.*'\nlayout: {}").unwrap();
+    let err = f.err(&["demo", "-p", profile.to_str().unwrap(), "true"]);
+    assert!(err.contains("config.yaml"), "{err}");
+    assert!(!path.exists());
+    fs::write(&path, "broken").unwrap();
+    let err = f.err(&["demo", "-p", "ignored.yaml", "true"]);
+    assert!(err.contains("reading sandbox config"), "{err}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "broken");
+    fs::remove_file(&path).unwrap();
+    symlink(f.store.join("demo/.created"), &path).unwrap();
+    assert!(f.err(&["demo", "true"]).contains("config.yaml"));
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn reopening_rechecks_saved_bind_sources() {
+    let f = Fixture::new();
+    fs::write(f.host.join("note"), "from host").unwrap();
+    let profile = f.dir.path().join("bind.yaml");
+    fs::write(
+        &profile,
+        format!(
+            "match_name: '.*'\nlayout:\n  extra: [{{type: ro-bind, src: {}, dst: /from-host}}]",
+            f.host.display()
+        ),
+    )
+    .unwrap();
+    f.ok(&["demo", "-p", profile.to_str().unwrap(), "true"]);
+    fs::remove_file(profile).unwrap();
+    assert_eq!(f.ok(&["demo", "cat", "/from-host/note"]), "from host");
+    fs::remove_file(f.host.join("note")).unwrap();
+    fs::remove_dir(&f.host).unwrap();
+    assert!(f.err(&["demo", "true"]).contains("opening profile source"));
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn reopening_rechecks_file_copy_destinations() {
+    let f = Fixture::new();
+    let profile = f.dir.path().join("copy.yaml");
+    let source = f.dir.path().join("source");
+    fs::write(&source, "original").unwrap();
+    fs::write(
+        &profile,
+        format!(
+            "match_name: '.*'
+layout:
+  extra:
+    - {{type: bind, src: {}, dst: /shared}}
+    - {{type: file, src: {}, dst: /shared/copy}}",
+            f.host.display(),
+            source.display()
+        ),
+    )
+    .unwrap();
+    f.ok(&["demo", "-p", profile.to_str().unwrap(), "true"]);
+    fs::remove_file(f.host.join("copy")).unwrap();
+    fs::hard_link(&source, f.host.join("copy")).unwrap();
+    assert!(
+        f.err(&["demo", "true"])
+            .contains("would truncate its source")
+    );
+    assert_eq!(fs::read_to_string(source).unwrap(), "original");
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn first_matching_profile_wins_only_on_creation() {
+    let f = Fixture::new();
+    let dir = f.dir.path().join("config/sable/profile.d");
+    fs::create_dir_all(dir.join("00-directory.yaml")).unwrap();
+    fs::write(dir.join("00-not-a-profile.txt"), "invalid").unwrap();
+    fs::write(
+        dir.join("01-manual.yaml"),
+        "match_name: '^manual$'\nlayout:\n  extra: [{type: overlay, user: /does-not-exist}]",
+    )
+    .unwrap();
+    let profile = |name: &str, pattern: &str| {
+        let marker = f.host.join(name);
+        fs::write(&marker, name).unwrap();
+        fs::write(
+            dir.join(format!("{name}.yaml")),
+            format!(
+                "match_name: '{pattern}'
+layout:
+  extra: [{{type: ro-bind, src: {}, dst: /tmp/selected}}]",
+                marker.display()
+            ),
+        )
+        .unwrap();
+    };
+    // Create these in reverse order to exercise filename priority.
+    profile("90-general", "^dev-");
+    profile("20-specific", "^dev-[0-9]+$");
+    profile("10-other", "^other$");
+    assert_eq!(f.ok(&["dev-42", "cat", "/tmp/selected"]), "20-specific");
+    assert_eq!(
+        f.ok(&["launch", "dev-tools", "cat", "/tmp/selected"]),
+        "90-general"
+    );
+    f.ok(&["unmatched", "test", "!", "-e", "/tmp/selected"]);
+
+    profile("00-new", "^dev-");
+    // Saved layouts and explicit names must bypass the entire scan.
+    assert_eq!(f.ok(&["dev-42", "cat", "/tmp/selected"]), "20-specific");
+    assert_eq!(
+        f.ok(&["dev-9", "-p", "10-other", "cat", "/tmp/selected"]),
+        "10-other"
+    );
+}
+
+#[test]
+fn only_the_first_matching_profile_is_fully_deserialized() {
+    let f = Fixture::new();
+    let dir = f.dir.path().join("config/sable/profile.d");
+    fs::create_dir_all(&dir).unwrap();
+    symlink("missing", dir.join("00-dangling.yaml")).unwrap();
+    fs::write(dir.join("01-missing.yaml"), "layout: {}").unwrap();
+    fs::write(dir.join("02-invalid.yaml"), "match_name: '['").unwrap();
+    fs::write(dir.join("03-malformed.yaml"), "match_name: [").unwrap();
+    for name in ["alpha", "beta"] {
+        fs::write(
+            dir.join(format!("{name}.yaml")),
+            format!("match_name: '^{name}$'\nlayout: {{unexpected: true}}"),
+        )
+        .unwrap();
+    }
+    let error = f.err(&["beta", "true"]);
+    assert!(
+        error.contains("beta.yaml") && error.contains("unexpected"),
+        "{error}"
+    );
+    let error = f.err(&["beta", "-p", "alpha", "true"]);
+    assert!(
+        error.contains("alpha.yaml") && error.contains("unexpected"),
+        "{error}"
+    );
+    assert!(!f.store.exists());
+}
+
+#[test]
+fn explicit_profiles_require_a_valid_match_name_before_creating_a_sandbox() {
+    let f = Fixture::new();
+    let dir = f.dir.path().join("config/sable/profile.d");
+    fs::create_dir_all(&dir).unwrap();
+    for yaml in ["layout: {}", "match_name: '['", "match_name: null"] {
+        fs::write(dir.join("broken.yaml"), yaml).unwrap();
+        let error = f.err(&["demo", "-p", "broken", "true"]);
+        assert!(
+            error.contains("broken.yaml") && error.contains("match_name"),
+            "{yaml}: {error}"
+        );
+    }
+    let missing = f.err(&["demo", "-p", "missing-profile", "true"]);
+    assert!(
+        missing.contains("sable/profile.d/missing-profile.yaml"),
+        "{missing}"
+    );
+    assert!(!f.store.exists());
+}
+
+#[test]
+fn profile_lookup_uses_home_when_config_home_is_missing_or_relative() {
+    let f = Fixture::new();
+    let dir = f.host.join(".config/sable/profile.d");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("work.yaml"),
+        "match_name: '^work-'\nlayout:\n  extra: [{type: tmpfs, dst: relative}]",
+    )
+    .unwrap();
+    for config in [None, Some("relative"), Some("")] {
+        let mut cmd = f.command();
+        cmd.env("HOME", &f.host).env_remove("XDG_CONFIG_HOME");
+        if let Some(value) = config {
+            cmd.env("XDG_CONFIG_HOME", value);
+        }
+        let out = cmd.args(["work-test", "true"]).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("work.yaml") && err.contains("absolute path"),
+            "{err}"
+        );
+        assert!(!f.store.exists());
+    }
+}
+
+#[test]
+fn rejects_invalid_profiles_before_creating_a_sandbox() {
+    let f = Fixture::new();
+    let path = f.dir.path().join("broken.yaml");
+    for yaml in [
+        "layout: [",
+        "layout: [{type: tmpfs, dst: /tmp}]",
+        "layout: {unexpected: []}",
+        "layout: {auto: overlay}",
+        "layout: {auto: bind}",
+        "layout: {auto: ro-bind}",
+        "layout: {auto: {}}",
+        "layout: {auto: {root: /}}",
+        "layout: {auto: {type: overlay, root: relative}}",
+        "layout: {auto: {type: overlay, root: /home/../usr}}",
+        "layout: {auto: {type: overlay, root: /etc/passwd}}",
+        "layout: {auto: {type: overlay, root: /does-not-exist/sable/root}}",
+        "layout: {auto: {type: tmpfs, root: /}}",
+        "layout: {auto: {type: bind, typo: /home}}",
+        "layout: {extra: [{type: hide, src: /srv}]}",
+        "layout: {extra: {type: bind, src: /etc}}",
+        "no_net: invalid",
+        "no_dbus: []",
+        "env: KEY=value",
+        "env: [KEY=value]",
+        "env: {'': value}",
+        "env: {'bad=key': value}",
+        "env: {'space in key': value}",
+        r#"env: {"bad\0key": value}"#,
+        r#"env: {KEY: "bad\0value"}"#,
+        "layout:\n  extra: [{type: unknown, dst: /tmp}]",
+        "layout: {hide: {}}",
+        "layout: {hide: {src: []}}",
+        "layout: {hide: {src: [/srv, relative]}}",
+        "layout: {hide: {src: /mnt/../srv}}",
+        "layout: {hide: {src: /srv, dst: /other}}",
+        "layout: {extra: [{type: tmpfs, dst: ~other/tmp}]}",
+        "layout: {extra: [{type: tmpfs, dst: ~/../tmp}]}",
+        "layout: {extra: [{type: bind, src: [~/docs, relative]}]}",
+        "layout: {extra: [{type: file, src: /etc/hosts, dst: $HOME/hosts}]}",
+        "layout:\n  extra: [{type: overlay, dst: /tmp}]",
+        "layout:\n  extra: [{type: bind, src: /etc, dest: /bad}]",
+        "layout:\n  extra: [{type: overlay, src: /tmp/../etc}]",
+        "layout:\n  extra: [{type: ro-bind, dst: /tmp}]",
+        "layout:\n  extra: [{type: ro-bind, src: /etc, dst: relative}]",
+        "layout:\n  extra: [{type: file, src: /etc}]",
+        "layout:\n  extra: [{type: file, dst: /tmp/example}]",
+        "layout:\n  extra: [{type: tmpfs, dst: relative}]",
+        "layout:\n  extra: [{type: tmpfs}]",
+        "layout:\n  extra: [{type: tmpfs, dst: []}]",
+        "layout:\n  extra: [{type: tmpfs, src: [/private, relative]}]",
+        "layout:\n  extra: [{type: bind, src: []}]",
+        "layout:\n  extra: [{type: bind, src: [/etc, /usr], dst: /config}]",
+        "layout:\n  extra: [{type: ro-bind, src: /etc, dst: [/config, /other]}]",
+        "layout:\n  extra: [{type: ro-bind, src: [/usr, /etc], dst: [/first, /a/../b]}]",
+        "layout:\n  extra: [{type: overlay, src: [/etc, /etc/passwd]}]",
+        "layout:\n  extra: [{type: file, src: [/etc/passwd, /etc]}]",
+        "layout:\n  extra: [{type: overlay, user: []}]",
+        "layout:\n  extra: [{type: overlay, user: relative}]",
+        "layout:\n  extra: [{type: bind, user: [/etc, /tmp/../usr]}]",
+        "layout:\n  extra: [{type: ro-bind, user: /etc, dst: relative}]",
+        "layout:\n  extra: [{type: bind, user: /etc, src: /etc}]",
+        "layout:\n  extra: [{type: bind, user: /etc, xdg: [fish]}]",
+        "layout:\n  extra: [{type: file, user: /etc}]",
+        "layout:\n  extra: [{type: tmpfs, user: /etc}]",
+        "layout:\n  extra: [{type: overlay, xdg: []}]",
+        "layout:\n  extra: [{type: bind, xdg: [..]}]",
+        "layout:\n  extra: [{type: bind, xdg: [fish/subdir]}]",
+        "layout:\n  extra: [{type: ro-bind, xdg: [/etc]}]",
+        "layout:\n  extra: [{type: ro-bind, xdg: [fish], src: /etc}]",
+        "layout:\n  extra: [{type: overlay, xdg: [fish], dst: /etc}]",
+        "layout:\n  extra: [{type: file, xdg: [fish]}]",
+        "layout:\n  extra: [{type: tmpfs, xdg: [fish]}]",
+    ] {
+        fs::write(&path, format!("match_name: '.*'\n{yaml}")).unwrap();
+        let err = f.err(&["-p", path.to_str().unwrap(), "demo", "true"]);
+        assert!(err.contains("broken.yaml"), "{err}");
+        assert!(!f.store.exists());
+    }
+    f.err(&["-p", path.to_str().unwrap(), "rm", "demo"]);
+    f.err(&["list", "--profile", path.to_str().unwrap()]);
+}
+
+#[test]
+fn interactive_profile_requires_a_terminal_before_creating_the_sandbox() {
+    let f = Fixture::new();
+    fs::create_dir(f.host.join("project")).unwrap();
+    let profile = f.dir.path().join("pick.yaml");
+    for roots in [
+        f.host.display().to_string(),
+        format!("[{}]", f.host.display()),
+    ] {
+        fs::write(
+            &profile,
+            format!("match_name: '.*'\nlayout:\n  extra: [{{type: overlay, user: {roots}, dst: ~/work}}]"),
+        )
+        .unwrap();
+        let output = f
+            .command()
+            .env("HOME", &f.host)
+            .args(["demo", "-p"])
+            .arg(&profile)
+            .arg("true")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(err.contains("interactive terminal"), "{err}");
+        assert!(!f.store.exists());
+    }
+}
+
+#[test]
+fn rejects_file_copy_onto_its_source_through_a_remapped_bind() {
+    let f = Fixture::new();
+    let file = f.host.join("note");
+    fs::write(&file, "original").unwrap();
+    let profile = f.dir.path().join("self-copy.yaml");
+    fs::write(
+        &profile,
+        format!(
+            "match_name: '.*'
+layout:
+  extra:
+    - type: bind
+      src: {}
+      dst: /shared
+    - type: file
+      src: {}
+      dst: /shared/note
+",
+            f.host.display(),
+            file.display()
+        ),
+    )
+    .unwrap();
+    let err = f.err(&["demo", "-p", profile.to_str().unwrap(), "true"]);
+    assert!(err.contains("would truncate its source"), "{err}");
+    assert_eq!(fs::read_to_string(file).unwrap(), "original");
+    assert!(!f.store.exists());
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn profile_applies_explicit_mounts_in_order() {
+    let f = Fixture::new();
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let home = dir.path();
+    for name in ["toto", ".config", "hidden", "docs"] {
+        fs::create_dir(home.join(name)).unwrap();
+    }
+    fs::write(home.join("toto/file"), "host").unwrap();
+    fs::write(home.join("docs/note"), "read only").unwrap();
+    fs::write(home.join("template"), "initial").unwrap();
+    let profile = f.dir.path().join("my profile.yaml");
+    fs::write(
+        &profile,
+        format!(
+            "match_name: '.*'
+layout:
+  extra:
+    - type: tmpfs
+      dst: {home}
+    - type: overlay
+      src: {home}/toto
+      dst: {home}/current/toto
+    - type: bind
+      src: {home}/.config
+    - type: ro-bind
+      src: {home}/docs
+      dst: {home}/reference
+    - type: file
+      src: {home}/template
+      dst: {home}/copy
+",
+            home = home.display()
+        ),
+    )
+    .unwrap();
+
+    let run = |args: &[&str], script: &str| {
+        success(
+            f.command()
+                .current_dir(home.join("hidden"))
+                .args(args)
+                .arg(&profile)
+                .args(["sh", "-ec", script, "sh"])
+                .arg(home)
+                .output()
+                .unwrap(),
+        )
+    };
+    let edit = r#"
+        test ! -e "$1/hidden"
+        test ! -e "$1/toto"
+        test "$(cat "$1/current/toto/file")" = host
+        printf edited > "$1/current/toto/file"
+        test "$(cat "$1/reference/note")" = "read only"
+        if printf changed > "$1/reference/note"; then exit 1; fi
+        test "$(cat "$1/copy")" = initial
+        printf local > "$1/copy"
+        test "$(cat "$1/copy")" = local
+        printf shared > "$1/.config/setting"
+        printf scratch > "$1/scratch"
+    "#;
+    run(&["launch", "demo", "--profile"], edit);
+    fs::remove_file(&profile).unwrap();
+    // Reopen with just the name. The shell should see the original mappings
+    // and saved overlay data even though the YAML no longer exists.
+    let mut child = f
+        .command()
+        .current_dir(home.join("hidden"))
+        .env("SHELL", "/bin/sh")
+        .env("TEST_HOME", home)
+        .args(["demo"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            br#"
+        set -e
+        cd "$TEST_HOME"
+        test ! -e hidden
+        test ! -e scratch
+        test "$(cat .config/setting)" = shared
+        test "$(cat reference/note)" = "read only"
+        if touch reference/new; then exit 1; fi
+        test "$(cat copy)" = initial
+        cat current/toto/file
+    "#,
+        )
+        .unwrap();
+    assert_eq!(success(child.wait_with_output().unwrap()), "edited");
+    assert_eq!(
+        fs::read_to_string(home.join("docs/note")).unwrap(),
+        "read only"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("template")).unwrap(),
+        "initial"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join(".config/setting")).unwrap(),
+        "shared"
+    );
+    assert_eq!(
+        run(
+            &["demo", "-p"],
+            r#"test ! -e "$1/scratch"; test "$(cat "$1/copy")" = initial; cat "$1/current/toto/file""#
+        ),
+        "edited"
+    );
+    assert_eq!(fs::read_to_string(home.join("toto/file")).unwrap(), "host");
+    assert_eq!(
+        f.ok(&["diff", "demo"]),
+        format!("M {}/toto/file\n", home.display())
+    );
+    f.ok(&["merge", "demo", "-y"]);
+    assert_eq!(
+        fs::read_to_string(home.join("toto/file")).unwrap(),
+        "edited"
+    );
+    f.ok(&["rm", "demo"]);
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn home_paths_are_expanded_once_when_creating_the_sandbox() {
+    let f = Fixture::new();
+    let file = f.dir.path().join("home.yaml");
+    fs::write(f.host.join("one"), "first").unwrap();
+    fs::write(f.host.join("two"), "second").unwrap();
+    fs::write(f.host.join("three"), "third").unwrap();
+    fs::write(
+        &file,
+        r#"match_name: '.*'
+layout:
+  extra:
+    - type: tmpfs
+      dst: "~"
+    - type: ro-bind
+      src: [~/one, ~/two]
+      dst: [~/mapped, /other]
+    - type: file
+      src: ~/three
+"#,
+    )
+    .unwrap();
+    let check = r#"
+        test ! -e "$1/one"
+        test "$(cat "$1/mapped")" = first
+        test "$(cat /other)" = second
+        test "$(cat "$1/three")" = third
+    "#;
+    for first in [true, false] {
+        let mut cmd = f.command();
+        cmd.arg("demo");
+        if first {
+            cmd.env("HOME", &f.host).arg("-p").arg(&file);
+        } else {
+            fs::remove_file(&file).unwrap();
+            cmd.env("HOME", "/different-home");
+        }
+        success(
+            cmd.args(["sh", "-ec", check, "sh"])
+                .arg(&f.host)
+                .output()
+                .unwrap(),
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn xdg_program_list_shares_only_existing_directories_in_profile_order() {
+    let f = Fixture::new();
+    let home = &f.host;
+    for dir in [
+        ".config/fish",
+        ".local/share/fish",
+        ".cache/fish",
+        "custom-state/nvim",
+        ".config/readonly",
+        ".config/shared",
+        ".config/private",
+    ] {
+        fs::create_dir_all(home.join(dir)).unwrap();
+        fs::write(home.join(dir).join("note"), "original").unwrap();
+    }
+    let profile = f.dir.path().join("xdg.yaml");
+    fs::write(
+        &profile,
+        format!(
+            "match_name: '.*'
+layout:
+  extra:
+    - type: tmpfs
+      dst: {}
+    - type: overlay
+      xdg: [fish, nvim, missing, fish]
+    - type: ro-bind
+      xdg:
+        - readonly
+    - type: bind
+      xdg: [shared]
+",
+            home.display()
+        ),
+    )
+    .unwrap();
+    let run = |script: &str| {
+        success(
+            f.command()
+                .env("HOME", home)
+                .env_remove("XDG_CONFIG_HOME")
+                .env("XDG_DATA_HOME", "")
+                .env("XDG_CACHE_HOME", "relative")
+                .env("XDG_STATE_HOME", home.join("custom-state"))
+                .args(["demo", "-p"])
+                .arg(&profile)
+                .args(["sh", "-ec", script])
+                .output()
+                .unwrap(),
+        )
+    };
+    run(r#"
+        cd "$HOME"
+        for dir in .config/fish .local/share/fish .cache/fish custom-state/nvim; do
+            test "$(cat "$dir/note")" = original
+            printf edit > "$dir/note"
+        done
+        test ! -e .config/private
+        test ! -e .config/missing
+        test ! -e custom-state/fish
+        test "$(cat .config/readonly/note)" = original
+        if touch .config/readonly/new; then exit 1; fi
+        printf shared > .config/shared/note
+    "#);
+    assert_eq!(
+        fs::read_to_string(home.join(".config/fish/note")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join(".config/shared/note")).unwrap(),
+        "shared"
+    );
+    fs::create_dir(home.join(".config/missing")).unwrap();
+    fs::write(&profile, "match_name: '.*'\nlayout: {}").unwrap();
+    assert_eq!(
+        run(r#"test ! -e "$HOME/.config/missing"; cat "$HOME/.config/fish/note""#),
+        "edit"
+    );
+    assert_eq!(f.ok(&["diff", "demo"]).lines().count(), 4);
+    f.ok(&["rm", "demo"]);
+}
+
+/// Install stand-ins for the systemd tools. Each records its arguments, one per line,
+/// in `<tool>.args` next to itself and exits with `exit_code`.
+fn fake_systemd(f: &Fixture, exit_code: i32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = f.dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for tool in ["systemd-run", "systemctl", "journalctl"] {
+        let path = bin.join(tool);
+        let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nexit {exit_code}\n");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    bin
+}
+
+fn with_tools(f: &Fixture, bin: &std::path::Path) -> Command {
+    let path = std::env::join_paths(std::iter::once(bin.to_owned()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let mut cmd = f.command();
+    cmd.env("PATH", path);
+    cmd
+}
+
+fn recorded_args(bin: &std::path::Path, tool: &str) -> Option<Vec<String>> {
+    let args = fs::read_to_string(bin.join(format!("{tool}.args"))).ok()?;
+    Some(args.lines().map(str::to_owned).collect())
+}
+
+/// A sandbox that reopens without discovery, so no Bubblewrap or OverlayFS is needed.
+fn populate_saved(f: &Fixture, exec: Option<&str>) {
+    f.populate();
+    let empty = "{entries: [], excluded_roots: []}";
+    let mut config =
+        format!("mounts: {empty}\nprofile: {empty}\nno_net: false\nno_dbus: false\nenv: {{}}\n");
+    if let Some(exec) = exec {
+        config.push_str(&format!("exec: [{exec}]\n"));
+    }
+    fs::write(f.store.join("demo/config.yaml"), config).unwrap();
+}
+
+#[test]
+fn detach_hands_the_saved_sandbox_to_a_user_service() {
+    let f = Fixture::new();
+    populate_saved(&f, None);
+    let bin = fake_systemd(&f, 0);
+    let output = with_tools(&f, &bin)
+        .env("SBL_TEST_SECRET", "hunter2")
+        .args(["-d", "demo", "printf", "%s", "a b"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(success(output), "");
+    assert!(stderr.contains("Started sbl-demo.service"), "{stderr}");
+
+    let args = recorded_args(&bin, "systemd-run").unwrap();
+    let separator = args.iter().position(|arg| arg == "--").unwrap();
+    let (options, program) = args.split_at(separator);
+    for expected in [
+        "--user",
+        "--same-dir",
+        "--unit=sbl-demo.service",
+        "--setenv=SBL_TEST_SECRET",
+        "--setenv=XDG_CONFIG_HOME",
+    ] {
+        assert!(
+            options.iter().any(|arg| arg == expected),
+            "{expected}: {options:?}"
+        );
+    }
+    // Values reach systemd-run through its environment, never its command line.
+    assert!(!args.iter().any(|arg| arg.contains("hunter2")), "{args:?}");
+    let exe = fs::canonicalize(env!("CARGO_BIN_EXE_sbl")).unwrap();
+    assert_eq!(
+        program[..3],
+        ["--", exe.to_str().unwrap(), "--sandbox-root"]
+    );
+    assert_eq!(
+        fs::canonicalize(&program[3]).unwrap(),
+        fs::canonicalize(&f.store).unwrap()
+    );
+    assert_eq!(
+        program[4..],
+        ["launch", "demo", "--", "printf", "%s", "a b"]
+    );
+    // The parent released the lock for the service.
+    f.ok(&["rm", "demo"]);
+}
+
+#[test]
+fn detach_uses_the_saved_program_and_refuses_a_bare_shell() {
+    let f = Fixture::new();
+    populate_saved(&f, None);
+    let bin = fake_systemd(&f, 0);
+    let err = with_tools(&f, &bin)
+        .args(["launch", "-d", "demo"])
+        .output()
+        .unwrap();
+    assert!(!err.status.success());
+    assert!(String::from_utf8_lossy(&err.stderr).contains("--detach needs a program"));
+    assert_eq!(recorded_args(&bin, "systemd-run"), None);
+
+    populate_saved_exec(&f);
+    success(
+        with_tools(&f, &bin)
+            .args(["launch", "-d", "demo"])
+            .output()
+            .unwrap(),
+    );
+    let args = recorded_args(&bin, "systemd-run").unwrap();
+    assert_eq!(args[args.len() - 2..], ["launch", "demo"]);
+}
+
+fn populate_saved_exec(f: &Fixture) {
+    let path = f.store.join("demo/config.yaml");
+    let mut config = fs::read_to_string(&path).unwrap();
+    config.push_str("exec: [my-server, --port, '8080']\n");
+    fs::write(path, config).unwrap();
+}
+
+#[test]
+fn detach_reports_busy_sandboxes_and_service_failures() {
+    let f = Fixture::new();
+    populate_saved(&f, None);
+    let bin = fake_systemd(&f, 1);
+    let output = with_tools(&f, &bin)
+        .args(["-d", "demo", "true"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("systemd-run failed"));
+
+    let lock = fs::File::open(f.store.join("demo/.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let output = with_tools(&f, &bin)
+        .args(["-d", "demo", "true"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("busy"));
+}
+
+#[test]
+fn stop_and_logs_drive_the_sandbox_unit() {
+    let f = Fixture::new();
+    let bin = fake_systemd(&f, 0);
+    success(
+        with_tools(&f, &bin)
+            .args(["stop", "demo"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        recorded_args(&bin, "systemctl").unwrap(),
+        ["--user", "stop", "sbl-demo.service"]
+    );
+    success(
+        with_tools(&f, &bin)
+            .args(["logs", "demo", "-f", "-n", "20"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        recorded_args(&bin, "journalctl").unwrap(),
+        [
+            "--user",
+            "--unit=sbl-demo.service",
+            "--follow",
+            "--lines=20"
+        ]
+    );
+    for name in ["..", "a/b"] {
+        f.err(&["stop", name]);
+        f.err(&["logs", name]);
+    }
+
+    let bin = fake_systemd(&f, 5);
+    let output = with_tools(&f, &bin)
+        .args(["stop", "demo"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("systemctl failed"));
+}
