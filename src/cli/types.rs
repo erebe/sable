@@ -81,7 +81,7 @@ pub enum Command {
         #[arg(short, long)]
         yes: bool,
     },
-    /// Delete a sandbox and all its saved changes
+    /// Delete a sandbox and all its saved changes, then run its post_delete hook
     #[command(visible_aliases = &["rm", "delete"])]
     Remove {
         #[arg(value_parser = name)]

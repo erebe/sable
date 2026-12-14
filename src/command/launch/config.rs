@@ -1,7 +1,11 @@
 //! Own the config.yaml format so discovery and profile types can evolve independently.
 
 use super::launch_plan::LaunchPlan;
-use crate::{store::Sandbox, utils::mounts};
+use crate::{
+    command::hooks::{Commands, Hooks},
+    store::Sandbox,
+    utils::mounts,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -28,6 +32,39 @@ struct ConfigFile {
     ch_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exec: Option<Vec<String>>,
+    #[serde(default)]
+    hooks: HookList,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HookList {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    post_launch: Commands,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    post_stop: Commands,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    post_delete: Commands,
+}
+
+impl From<&Hooks> for HookList {
+    fn from(hooks: &Hooks) -> Self {
+        Self {
+            post_launch: hooks.post_launch.clone(),
+            post_stop: hooks.post_stop.clone(),
+            post_delete: hooks.post_delete.clone(),
+        }
+    }
+}
+
+impl From<HookList> for Hooks {
+    fn from(list: HookList) -> Self {
+        Self {
+            post_launch: list.post_launch,
+            post_stop: list.post_stop,
+            post_delete: list.post_delete,
+        }
+    }
 }
 
 fn default_root() -> PathBuf {
@@ -74,6 +111,7 @@ impl From<&LaunchPlan> for ConfigFile {
             env: plan.env.clone(),
             ch_dir: plan.ch_dir.clone(),
             exec: plan.exec.clone(),
+            hooks: (&plan.hooks).into(),
         }
     }
 }
@@ -89,6 +127,7 @@ impl From<ConfigFile> for LaunchPlan {
             env: config.env,
             ch_dir: config.ch_dir,
             exec: config.exec,
+            hooks: config.hooks.into(),
         }
     }
 }
@@ -175,6 +214,15 @@ pub(super) fn load(sandbox: &Sandbox) -> Result<LaunchPlan> {
     Ok(saved.into())
 }
 
+/// Hooks saved for the sandbox. A sandbox whose creation stopped before saving its
+/// config has none.
+pub(super) fn load_hooks(sandbox: &Sandbox) -> Result<Hooks> {
+    if !sandbox.path.join(FILE_NAME).try_exists()? {
+        return Ok(Hooks::default());
+    }
+    Ok(load(sandbox)?.hooks)
+}
+
 pub(super) fn save(sandbox: &Sandbox, plan: &LaunchPlan) -> Result<()> {
     // Publish the complete config under the sandbox lock, never replace an existing one.
     let mut file = tempfile::NamedTempFile::new_in(&sandbox.path)?;
@@ -228,6 +276,9 @@ env:
   LITERAL: "value: # text"
 ch_dir: /work/café
 exec: [bash, -c, 'echo "$0"']
+hooks:
+  post_launch: [[notify-send, started], [touch, /tmp/launched]]
+  post_delete: [[rm, -rf, /cache/café]]
 "#,
         )?;
         let yaml = serde_saphyr::to_string(&saved)?;
@@ -237,6 +288,17 @@ exec: [bash, -c, 'echo "$0"']
         assert_eq!(
             plan.exec.as_deref(),
             Some(&["bash", "-c", r#"echo "$0""#].map(String::from)[..])
+        );
+        assert_eq!(
+            plan.hooks,
+            Hooks {
+                post_launch: vec![
+                    vec!["notify-send".into(), "started".into()],
+                    vec!["touch".into(), "/tmp/launched".into()],
+                ],
+                post_stop: Vec::new(),
+                post_delete: vec![vec!["rm".into(), "-rf".into(), "/cache/café".into()]],
+            }
         );
         let overlay = &plan.extra.entries[4];
         assert_eq!(overlay.path, PathBuf::from("/work/café"));

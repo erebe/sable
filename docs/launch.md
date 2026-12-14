@@ -42,7 +42,7 @@ flowchart TD
     Profile -->|auto.type| Policy
     Policy -->|mounts| Plan["LaunchPlan"]
     Extra -->|ordered mounts and exclusions| Plan
-    Profile -->|root, env, no_net, no_dbus, ch_dir, exec| Plan
+    Profile -->|root, env, no_net, no_dbus, ch_dir, exec, hooks| Plan
     Argv["Program given at creation"] -->|replaces exec| Plan
 ```
 
@@ -54,7 +54,7 @@ The [config serializer](../src/command/launch/config.rs) writes its own YAML for
 
 | Lifetime | Data | Used for |
 | --- | --- | --- |
-| Saved in `config.yaml` | `root`, `mounts`, `profile` (the plan's `extra`), `no_net`, `no_dbus`, `env`, and `ch_dir` and `exec` when set. `exec` holds the program given at creation, or else the profile's | Rebuild the same ordered mounts and settings on reopen |
+| Saved in `config.yaml` | `root`, `mounts`, `profile` (the plan's `extra`), `no_net`, `no_dbus`, `env`, `hooks`, and `ch_dir` and `exec` when set. `exec` holds the program given at creation, or else the profile's | Rebuild the same ordered mounts and settings on reopen |
 | Stored under the sandbox directory | `upper/` and `work/` | Keep overlay changes and OverlayFS working directories |
 | Recomputed each run | Command-line program, translated working directory, inherited environment, runtime sockets and available devices | Connect the saved plan to the current session |
 
@@ -86,6 +86,8 @@ sequenceDiagram
     Child-->>Cmd: Exit status
     Cmd-->>Run: Return status once the sandbox is gone
 ```
+
+When Sable finds the program's PID on the status pipe, it starts the `post_launch` commands on their own thread. After Bubblewrap returns, [`launch::run`](../src/command/launch/run.rs) releases the sandbox lock, waits for `post_launch`, then runs `post_stop` with the exit status. [`hooks`](../src/command/hooks.rs) runs each hook's commands in order on the host, and only warns when one fails. `sbl rm` reads `post_delete` from `config.yaml` before deleting the sandbox and runs it afterwards. A missing config means no hook, and a damaged one is reported without blocking removal.
 
 Sable sets up `/proc` and `/dev`, then mounts tmpfs at `/tmp` and `/run` before adding session sockets. With `no_dbus`, it limits runtime sharing to Wayland and audio. It copies host SSH client drop-ins only when the root is `/`. Explicit mounts come last so a profile can cover a directory and then expose selected children.
 

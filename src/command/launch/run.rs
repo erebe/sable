@@ -9,6 +9,7 @@ use std::{
 use super::launch_plan::LaunchPlan;
 use crate::{
     cli::Launch,
+    command::hooks::{self, Event, Target},
     store::{Sandbox, Store},
     utils::{
         bwrap::{Bind, Bwrap},
@@ -30,6 +31,7 @@ pub fn run(store: Store, mut args: Launch) -> Result<()> {
             env,
             ch_dir,
             exec,
+            hooks,
         },
     ) = LaunchPlan::prepare_sandbox(&store, &args)?;
     // The command line wins over the profile's exec, which wins over the user's shell.
@@ -78,13 +80,29 @@ pub fn run(store: Store, mut args: Launch) -> Result<()> {
     if let Some(dir) = working_dir {
         builder.bwrap.chdir(&dir);
     }
-    let status = builder.bwrap.run(args.argv)?;
-    if !status.success() {
-        std::process::exit(
-            status
-                .code()
-                .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)),
-        );
+    let target = Target {
+        store: store.root,
+        name: args.name,
+    };
+    let (status, post_launch) = {
+        let (commands, target) = (hooks.post_launch, target.clone());
+        // The hook runs alongside the program, which it must not delay.
+        builder.bwrap.run(args.argv, move |pid| {
+            hooks::spawn(commands, target, Event::Launched { pid })
+        })?
+    };
+    // Let a hook call sbl on this sandbox, for example to merge its changes.
+    drop(builder.sandbox);
+    if let Some(thread) = post_launch.flatten() {
+        // The thread only reports failures, and a panic has printed its own message.
+        let _ = thread.join();
+    }
+    let exit_code = status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(1));
+    hooks::run(&hooks.post_stop, &target, Event::Stopped { exit_code });
+    if exit_code != 0 {
+        std::process::exit(exit_code);
     }
     Ok(())
 }

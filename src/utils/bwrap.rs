@@ -114,8 +114,14 @@ impl Bwrap {
     }
 
     /// Run the program and wait until the sandbox is gone. Stop signals sent to sbl
-    /// go to the program, so it can shut down cleanly.
-    pub fn run(mut self, argv: Vec<OsString>) -> Result<ExitStatus> {
+    /// go to the program, so it can shut down cleanly. `started` runs on another thread
+    /// with the program's host PID once the sandbox is set up and the program started.
+    /// Its result comes back with the exit status.
+    pub fn run<T, F>(mut self, argv: Vec<OsString>, started: F) -> Result<(ExitStatus, Option<T>)>
+    where
+        T: Send + 'static,
+        F: FnOnce(i32) -> T + Send + 'static,
+    {
         let signals = StopSignals::catch()?;
         // Bubblewrap reports the PID of the sandbox's init here, which leads to the program.
         let (status, status_writer) = io::pipe().context("creating the bwrap status pipe")?;
@@ -141,10 +147,10 @@ impl Bwrap {
         // its own copy, end of file means Bubblewrap has exited.
         drop(status_writer);
         drop(self.files);
-        let forwarder = signals.forward(status);
+        let forwarder = signals.forward(status, started);
         let status = child.wait().context("waiting for bwrap");
-        forwarder.finish();
-        status
+        let started = forwarder.finish();
+        Ok((status?, started))
     }
 }
 
@@ -194,13 +200,17 @@ mod tests {
         bwrap.copy_file(&path, &path, Some(0o644))?;
         source.close()?;
 
-        let status = bwrap.run(vec![
-            "/bin/sh".into(),
-            "-ec".into(),
-            r#"test "$(cat "$1")" = 'from descriptor' && test "$(stat -c %a "$1")" = 644"#.into(),
-            "sh".into(),
-            path.into_os_string(),
-        ])?;
+        let (status, _) = bwrap.run(
+            vec![
+                "/bin/sh".into(),
+                "-ec".into(),
+                r#"test "$(cat "$1")" = 'from descriptor' && test "$(stat -c %a "$1")" = 644"#
+                    .into(),
+                "sh".into(),
+                path.into_os_string(),
+            ],
+            |_| (),
+        )?;
         assert!(status.success());
         Ok(())
     }

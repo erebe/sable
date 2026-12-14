@@ -1,6 +1,7 @@
 //! Dispatch CLI commands against the selected sandbox store.
 
 mod diff;
+mod hooks;
 mod launch;
 mod merge;
 mod systemd_service;
@@ -10,13 +11,14 @@ use crate::{
     store::{Mode, Store},
 };
 use anyhow::Result;
+use hooks::{Event, Target};
 
 pub fn run(cli: Cli) -> Result<()> {
     let store = Store::new(&cli.sandbox_root)?;
     match cli.command()? {
         Command::Launch(args) => launch::run(store, args),
         Command::List => store.list(),
-        Command::Remove { name } => store.open(&name, Mode::Modify)?.remove(),
+        Command::Remove { name } => remove(&store, name),
         Command::Diff(selection) => diff::run(&store, selection),
         Command::Merge {
             selection,
@@ -30,4 +32,22 @@ pub fn run(cli: Cli) -> Result<()> {
             lines,
         } => systemd_service::logs(&name, follow, lines),
     }
+}
+
+fn remove(store: &Store, name: String) -> Result<()> {
+    let sandbox = store.open(&name, Mode::Modify)?;
+    // Removing the sandbox deletes its config, so read the hook first. A damaged
+    // config must not prevent removing the sandbox.
+    let commands = launch::saved_hooks(&sandbox)
+        .inspect_err(|error| eprintln!("Not running the post_delete hook: {error:#}"))
+        .map(|hooks| hooks.post_delete)
+        .unwrap_or_default();
+    sandbox.remove()?;
+    drop(sandbox);
+    let target = Target {
+        store: store.root.clone(),
+        name,
+    };
+    hooks::run(&commands, &target, Event::Deleted);
+    Ok(())
 }

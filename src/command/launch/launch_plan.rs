@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     cli::Launch,
+    command::hooks::Hooks,
     store::{Mode, Sandbox, Store},
     utils::mounts::{Entry, EntryKind, Layout, Mounts},
 };
@@ -38,6 +39,8 @@ pub struct LaunchPlan {
     /// Program and arguments to run when the command line names none: the program given
     /// when the sandbox was created, or else the profile's `exec`.
     pub exec: Option<Vec<String>>,
+    /// Host commands to run after the sandbox launches, stops or is removed.
+    pub hooks: Hooks,
 }
 
 impl LaunchPlan {
@@ -101,6 +104,7 @@ impl LaunchPlan {
             env: profile.env.0,
             ch_dir: profile.ch_dir,
             exec: profile.exec.map(|exec| exec.0),
+            hooks: profile.hooks.into(),
         })
     }
 }

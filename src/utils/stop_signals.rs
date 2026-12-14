@@ -38,37 +38,53 @@ impl StopSignals {
     }
 
     /// Forward signals to the program that Bubblewrap reports on its `--json-status-fd`.
-    pub fn forward(self, status: PipeReader) -> Forwarder {
+    /// `started` runs with the program's host PID once it has started.
+    pub fn forward<T, F>(self, status: PipeReader, started: F) -> Forwarder<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(i32) -> T + Send + 'static,
+    {
         let handle = self.0.handle();
-        let thread = thread::spawn(move || forward(self.0, status));
+        let thread = thread::spawn(move || forward(self.0, status, started));
         Forwarder { handle, thread }
     }
 }
 
-pub struct Forwarder {
+pub struct Forwarder<T> {
     handle: Handle,
-    thread: JoinHandle<Option<Sandbox>>,
+    thread: JoinHandle<(Option<Sandbox>, Option<T>)>,
 }
 
-impl Forwarder {
+impl<T> Forwarder<T> {
     /// Call once Bubblewrap has exited. Return when every sandboxed process is gone,
     /// so the caller never releases the sandbox lock while one is still running.
-    pub fn finish(self) {
+    /// Returns what `started` returned, if the program started.
+    pub fn finish(self) -> Option<T> {
         self.handle.close();
         // The thread returns once Bubblewrap closes the status pipe, which it has by now.
-        if let Ok(Some(sandbox)) = self.thread.join() {
+        let (sandbox, started) = self.thread.join().ok()?;
+        if let Some(sandbox) = sandbox {
             // When Bubblewrap is killed, for example by Ctrl-C at the terminal, the
             // namespace dies on its own a moment later. The init exits last.
             while let Err(Errno::INTR) = poll(&mut [sandbox.init_exit()], None) {}
         }
+        started
     }
 }
 
-fn forward(mut signals: Signals, status: PipeReader) -> Option<Sandbox> {
+fn forward<T>(
+    mut signals: Signals,
+    status: PipeReader,
+    started: impl FnOnce(i32) -> T,
+) -> (Option<Sandbox>, Option<T>) {
     // Keep the read end open until Bubblewrap exits: it reports the program's exit code
     // last, and would die of SIGPIPE writing to a closed pipe.
     let mut status = BufReader::new(status);
     let sandbox = Sandbox::find(&mut status);
+    let started = sandbox
+        .as_ref()
+        .ok()
+        .map(|sandbox| started(sandbox.program_pid));
     for raw in signals.forever() {
         let sent = match (&sandbox, Signal::from_named_raw(raw)) {
             (Ok(sandbox), Some(signal)) => sandbox.signal(signal),
@@ -80,7 +96,7 @@ fn forward(mut signals: Signals, status: PipeReader) -> Option<Sandbox> {
             eprintln!("Not forwarding {name} to the sandbox: {error:#}");
         }
     }
-    sandbox.ok()
+    (sandbox.ok(), started)
 }
 
 /// The first document Bubblewrap writes to `--json-status-fd`, once it has created
@@ -99,6 +115,8 @@ struct Status {
 struct Sandbox {
     init: OwnedFd,
     program: OwnedFd,
+    /// The program's PID as seen from the host, for the post_launch hook.
+    program_pid: i32,
 }
 
 impl Sandbox {
@@ -114,12 +132,12 @@ impl Sandbox {
         let init = open_in_namespace(status.child_pid, status.pid_namespace)?;
         // With --unshare-pid, the init forks the program once the mounts are ready.
         let children = format!("/proc/{pid}/task/{pid}/children", pid = status.child_pid);
-        let program = loop {
+        let (program, program_pid) = loop {
             let children =
                 fs::read_to_string(&children).with_context(|| format!("reading {children}"))?;
             if let Some(pid) = children.split_whitespace().next() {
                 let pid = pid.parse().with_context(|| format!("parsing {children}"))?;
-                break open_in_namespace(pid, status.pid_namespace)?;
+                break (open_in_namespace(pid, status.pid_namespace)?, pid);
             }
             // Wait for the program to start, but give up once the sandbox has exited.
             let wait = Timespec {
@@ -132,7 +150,11 @@ impl Sandbox {
                 "the sandbox exited before starting the program"
             );
         };
-        Ok(Self { init, program })
+        Ok(Self {
+            init,
+            program,
+            program_pid,
+        })
     }
 
     fn signal(&self, signal: Signal) -> Result<()> {

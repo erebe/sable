@@ -119,6 +119,32 @@ exec: [nvim, .]
 
 When you create a sandbox with a program on the command line, Sable saves it in `config.yaml` in place of the profile's `exec`. Reopening without a program runs the saved one again, so `sbl demo herdr server` followed later by `sbl demo` starts `herdr server` both times. A program given on reopen runs once and leaves the saved one unchanged. Arguments that are not valid UTF-8 are not saved, and Sable prints a notice. A program on the command line still starts in `ch_dir`. With nothing saved, Sable runs `$SHELL`, then `/bin/sh`.
 
+### Hooks
+
+The optional `hooks` mapping runs commands on the host after a sandbox event. Each hook is a list of commands. Like `exec`, a command is a program, or a list holding a program and its arguments, so a hook with one command still needs the outer list. Strings are never split or passed to a shell, so use `[sh, -c, '...']` for shell syntax.
+
+```yaml
+match_name: '^dev-[0-9]+$'
+hooks:
+  post_launch:
+    - [notify-send, 'sandbox started']
+  post_stop:
+    - [sh, -c, 'sbl diff "$SANDBOX_NAME" > ~/"$SANDBOX_NAME".diff']
+    - [notify-send, 'sandbox stopped']
+  post_delete:
+    - [sh, -c, 'rm -rf ~/.cache/sandboxes/"$SANDBOX_NAME"']
+```
+
+Sable runs a hook's commands in order, each one after the previous has exited. A failing command does not stop the next ones.
+
+- `post_launch` runs once the sandbox is set up and its program has started. Its commands run alongside the program without delaying it, and `sbl` waits for them before exiting. It runs on every launch, not only the first. A program that exits within a few milliseconds can finish before Sable sees it start, and then `post_launch` does not run.
+- `post_stop` runs after the program and every other sandboxed process have exited, for any reason: a normal exit, a crash, Ctrl-C or `sbl stop`. Sable releases the sandbox lock first, so the hook can run `sbl diff`, `sbl merge` or `sbl rm` on the sandbox.
+- `post_delete` runs after `sbl rm` has deleted the sandbox.
+
+Hooks run outside the sandbox, as you, in the directory where you ran `sbl` and with its environment. Sable adds `SABLE_HOOK` (the hook's name), `SANDBOX_NAME`, `SANDBOX` (the sandbox's host directory, already deleted for `post_delete`) and `SANDBOX_ROOT` (the store). `post_launch` also gets `SANDBOX_PID`, the host PID of the sandboxed program. `post_stop` also gets `SANDBOX_EXIT_STATUS`, the status `sbl` exits with. A hook cannot undo its event: when a command fails, Sable prints a warning and keeps its own exit status. For a detached sandbox, hooks run in the service, and their output goes to the journal.
+
+Like the other settings, hooks are saved in `config.yaml` when the sandbox is created and reused on reopen. Editing the profile later does not change existing sandboxes.
+
 The `layout` mapping has three optional fields. Sable excludes paths in `hide.src` during discovery, applies `auto` to eligible directories, then applies the mounts in `extra` in the order listed. This example makes automatic mounts read-only and exposes selected paths inside a temporary home directory.
 
 ```yaml

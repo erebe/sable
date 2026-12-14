@@ -5,6 +5,7 @@ mod env;
 mod exec;
 mod extra;
 mod hide;
+mod hooks;
 mod layout;
 mod paths;
 
@@ -22,6 +23,7 @@ pub use auto::{AutoMode, AutoMount};
 use env::EnvVariables;
 use exec::Exec;
 pub use extra::{Mappings, Mount, Sources};
+pub use hooks::Hooks;
 pub use layout::ProfileLayout;
 
 #[derive(Deserialize)]
@@ -50,6 +52,9 @@ pub struct Profile {
     pub exec: Option<Exec>,
     #[serde(default)]
     pub layout: ProfileLayout,
+    /// Host commands to run after the sandbox launches, stops or is removed.
+    #[serde(default)]
+    pub hooks: Hooks,
 }
 
 impl Default for Profile {
@@ -62,6 +67,7 @@ impl Default for Profile {
             ch_dir: None,
             exec: None,
             layout: ProfileLayout::default(),
+            hooks: Hooks::default(),
         }
     }
 }

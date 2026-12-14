@@ -432,6 +432,93 @@ fn named_sandbox_holds_lock_until_the_command_exits() {
 }
 
 #[test]
+fn remove_runs_the_saved_post_delete_hook_after_deleting_the_sandbox() {
+    let f = Fixture::new();
+    f.populate();
+    let marker = f.dir.path().join("removed");
+    let empty = "{entries: [], excluded_roots: []}";
+    fs::write(
+        f.store.join("demo/config.yaml"),
+        format!(
+            "mounts: {empty}\nprofile: {empty}\nno_net: false\nno_dbus: false\nenv: {{}}\n\
+             hooks:\n  post_delete: [[sh, -c, 'test ! -e \"$SANDBOX\" && echo \"$SABLE_HOOK $SANDBOX_NAME\" > \"$0\"', '{}']]\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    f.ok(&["rm", "demo"]);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "post_delete demo\n");
+    assert!(!f.store.join("demo").exists());
+}
+
+#[test]
+fn remove_reports_a_failing_hook_command_and_runs_the_next_ones() {
+    let f = Fixture::new();
+    f.populate();
+    let marker = f.dir.path().join("next");
+    let empty = "{entries: [], excluded_roots: []}";
+    fs::write(
+        f.store.join("demo/config.yaml"),
+        format!(
+            "mounts: {empty}\nprofile: {empty}\nno_net: false\nno_dbus: false\nenv: {{}}\n\
+             hooks: {{post_delete: [[sh, -c, 'exit 3'], [touch, '{}']]}}\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    let output = f.command().args(["rm", "demo"]).output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("post_delete hook command sh failed"));
+    assert!(marker.exists());
+    assert!(!f.store.join("demo").exists());
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn launch_and_stop_hooks_run_on_the_host_around_the_program() {
+    let f = Fixture::new();
+    let log = f.dir.path().join("hooks.log");
+    let profile = f.dir.path().join("hooks.yaml");
+    // Hooks run outside the sandbox, where the log is a host path. The stop hook
+    // takes the lock, so it proves the sandbox was released first.
+    fs::write(
+        &profile,
+        format!(
+            r#"
+match_name: '.*'
+hooks:
+  post_launch:
+    - [sh, -c, 'test -d /proc/$SANDBOX_PID && echo "$SABLE_HOOK $SANDBOX_NAME" >> "$0"', '{log}']
+  post_stop:
+    - [sh, -c, 'echo "$SABLE_HOOK $SANDBOX_EXIT_STATUS" >> "$0"', '{log}']
+    - ['{sbl}', rm, demo]
+"#,
+            log = log.display(),
+            sbl = env!("CARGO_BIN_EXE_sbl"),
+        ),
+    )
+    .unwrap();
+    let output = f
+        .command()
+        .args([
+            "demo",
+            "-p",
+            profile.to_str().unwrap(),
+            "sh",
+            "-c",
+            "sleep 0.5; exit 4",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "post_launch demo\npost_stop 4\n"
+    );
+    assert!(!f.store.join("demo").exists());
+}
+
+#[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn stop_signal_reaches_the_program_and_sbl_waits_for_its_cleanup() {
     use rustix::process::{Pid, Signal, kill_process};
