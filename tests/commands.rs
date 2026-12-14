@@ -223,6 +223,36 @@ fn refuses_symlinks_and_locked_sandboxes() {
 }
 
 #[test]
+fn merge_can_ignore_a_busy_lock_only_when_asked() -> std::io::Result<()> {
+    let f = Fixture::new();
+    let upper = f.populate();
+    fs::write(upper.join("file"), "new")?;
+    let lock = fs::File::create(f.store.join("demo/.lock"))?;
+    lock.lock()?;
+    assert!(f.err(&["merge", "demo", "-y"]).contains("busy"));
+    assert!(!f.host.join("file").exists());
+    let output = f
+        .command()
+        .args(["merge", "demo", "-y", "--unsafe-ignore-lock"])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(success(output).contains("merged 1 change(s)"));
+    assert!(stderr.contains("continuing without its lock"), "{stderr}");
+    assert_eq!(fs::read_to_string(f.host.join("file"))?, "new");
+    // The flag does not loosen other commands.
+    assert!(f.err(&["rm", "demo"]).contains("busy"));
+    drop(lock);
+    // A free lock is still taken, so no warning is printed.
+    let output = f
+        .command()
+        .args(["merge", "demo", "-Fy", "--unsafe-ignore-lock"])
+        .output()?;
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    Ok(())
+}
+
+#[test]
 fn diff_filter_selects_a_directory_or_file_and_defaults_to_root() {
     let f = Fixture::new();
     let upper = f.populate();

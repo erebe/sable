@@ -1,9 +1,9 @@
 //! The on-disk layout and advisory locks are shared with the Bash version.
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use rustix::{fs::OFlags, process::getuid};
 use std::{
-    fs::{self, DirBuilder, File, Permissions},
+    fs::{self, DirBuilder, File, Permissions, TryLockError},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
@@ -12,7 +12,7 @@ pub struct Store {
     pub root: PathBuf,
 }
 
-/// Owning the file keeps the exclusive lock until the operation finishes.
+/// Owning the file keeps the exclusive lock, when acquired, until the operation finishes.
 pub struct Sandbox {
     pub path: PathBuf,
     _lock: File,
@@ -22,6 +22,15 @@ pub struct Sandbox {
 pub enum Mode {
     Create,
     Modify,
+}
+
+/// What to do when another process holds the sandbox lock.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Lock {
+    /// Fail with a busy sandbox.
+    Required,
+    /// Warn and continue without the lock. The caller races the lock holder.
+    IgnoreBusy,
 }
 
 impl Store {
@@ -87,6 +96,16 @@ impl Store {
     }
 
     pub fn open(&self, name: &str, mode: Mode) -> Result<Sandbox> {
+        self.open_with(name, mode, Lock::Required)
+    }
+
+    /// Open an existing sandbox. With `Lock::IgnoreBusy`, the lock is still taken
+    /// when free, so only an existing holder is bypassed.
+    pub fn open_existing(&self, name: &str, lock: Lock) -> Result<Sandbox> {
+        self.open_with(name, Mode::Modify, lock)
+    }
+
+    fn open_with(&self, name: &str, mode: Mode, lock_policy: Lock) -> Result<Sandbox> {
         let create = mode == Mode::Create;
         if create {
             DirBuilder::new()
@@ -112,8 +131,16 @@ impl Store {
             .truncate(false)
             .custom_flags(OFlags::NOFOLLOW.bits() as i32)
             .open(path.join(".lock"))?;
-        lock.try_lock()
-            .with_context(|| format!("sandbox {name} is busy"))?;
+        match lock.try_lock() {
+            Ok(()) => (),
+            Err(TryLockError::WouldBlock) if lock_policy == Lock::IgnoreBusy => {
+                eprintln!("Warning: sandbox {name} is busy, continuing without its lock");
+            }
+            Err(TryLockError::WouldBlock) => bail!("sandbox {name} is busy"),
+            Err(TryLockError::Error(error)) => {
+                return Err(error).with_context(|| format!("locking sandbox {name}"));
+            }
+        }
         if create {
             File::create_new(path.join(".created"))?;
         }

@@ -43,8 +43,8 @@ Use `sbl NAME` or `sbl launch NAME` to open a shell in a new or saved sandbox. W
 | `sbl logs NAME [-f] [-n COUNT]` | Show the output of a sandbox started with `-d`. `-f` keeps following it, `-n` limits it to the last lines. |
 | `sbl list` or `sbl ls` | List named sandboxes in the current store. |
 | `sbl diff NAME [-f PATH]` | List added (A), modified (M), deleted (D) and replaced (R) paths under an absolute path (default `/`). A running sandbox can change during inspection. |
-| `sbl merge NAME [-f PATH] [-F] [-y]` | Apply changes under an absolute path (default `/`). `-F` or `--force` overrides timestamp conflicts. `-y` skips the prompt and is required without a terminal. |
-| `sbl remove NAME` or `sbl rm NAME` | Delete the saved sandbox. A running sandbox holds an exclusive lock against removal, merging or a second launch. |
+| `sbl merge NAME [-f PATH] [-F] [-y] [--unsafe-ignore-lock]` | Apply changes under an absolute path (default `/`). `-F` or `--force` overrides timestamp conflicts. `-y` skips the prompt and is required without a terminal. `--unsafe-ignore-lock` merges even when the sandbox is busy (see [Merge behavior](#merge-behavior)). |
+| `sbl remove NAME` or `sbl rm NAME` | Delete the saved sandbox. A running sandbox holds an exclusive lock against removal, merging (unless `--unsafe-ignore-lock`) or a second launch. |
 
 Both `diff` and `merge` accept `-f PATH` as shorthand for `--filter PATH`. Update any scripts that used `-f` for `--force` to use `-F` instead.
 
@@ -278,6 +278,8 @@ Use `sbl diff demo --filter "$HOME/progs"` to review changes to that path and it
 The lower filesystem stays live. A diff shows upper-layer entries relative to the current host, so host changes can affect the result. The merge checks write permissions and uses modification times to detect newer host files, including descendants of deleted or replaced directories. Preserved timestamps and host-side deletions can escape detection. Directory metadata changes alone are omitted. Overlay redirects and metadata-only copies prevent merging.
 
 Merges are **non-atomic**. Replacements are removed before copying, and ordinary deletions run after a successful copy. A failure can leave partial changes. The copy uses a NUL-delimited rsync file list and skips extended attributes and ACLs. The saved overlay remains available after merging. Review `diff` before merging again.
+
+A merge normally takes the sandbox lock, so it fails while the sandbox is running, merging, or being removed. `--unsafe-ignore-lock` warns and merges anyway. Only an existing lock holder is bypassed: a free lock is still taken. **This is unsafe.** The lock holder can change `upper/` while the merge runs. A file still being written can reach the host half-written, changes made after the scan are skipped, and a concurrent `sbl rm` can delete files while rsync reads them. After a full merge, the conflict timestamp also covers sandbox writes that were not merged. Prefer stopping the sandbox first, and use the flag only when its writes under the merged paths have finished.
 
 ## Development
 

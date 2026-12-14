@@ -80,6 +80,10 @@ pub enum Command {
         /// Merge without prompting for confirmation
         #[arg(short, long)]
         yes: bool,
+        /// Merge even when another process holds the sandbox lock, such as the running
+        /// sandbox. Its concurrent writes can be copied half-written or missed.
+        #[arg(long)]
+        unsafe_ignore_lock: bool,
     },
     /// Delete a sandbox and all its saved changes, then run its post_delete hook
     #[command(visible_aliases = &["rm", "delete"])]

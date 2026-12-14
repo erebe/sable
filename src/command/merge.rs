@@ -14,11 +14,17 @@ use std::{
 use crate::{
     changes::{self, Change, Op, metadata},
     cli::ChangeSelection,
-    store::{Mode, Store},
+    store::{Lock, Store},
 };
 
-pub(super) fn run(store: &Store, selection: ChangeSelection, force: bool, yes: bool) -> Result<()> {
-    let sandbox = store.open(&selection.name, Mode::Modify)?;
+pub(super) fn run(
+    store: &Store,
+    selection: ChangeSelection,
+    force: bool,
+    yes: bool,
+    lock: Lock,
+) -> Result<()> {
+    let sandbox = store.open_existing(&selection.name, lock)?;
     let filter = selection.filter.as_path();
     let upper = sandbox.upper();
     let stamp = sandbox.path.join(".created");

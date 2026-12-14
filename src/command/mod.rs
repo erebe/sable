@@ -8,7 +8,7 @@ mod systemd_service;
 
 use crate::{
     cli::{Cli, Command},
-    store::{Mode, Store},
+    store::{Lock, Mode, Store},
 };
 use anyhow::Result;
 use hooks::{Event, Target};
@@ -24,7 +24,15 @@ pub fn run(cli: Cli) -> Result<()> {
             selection,
             force,
             yes,
-        } => merge::run(&store, selection, force, yes),
+            unsafe_ignore_lock,
+        } => {
+            let lock = if unsafe_ignore_lock {
+                Lock::IgnoreBusy
+            } else {
+                Lock::Required
+            };
+            merge::run(&store, selection, force, yes, lock)
+        }
         Command::Stop { name } => systemd_service::stop(&name),
         Command::Logs {
             name,
