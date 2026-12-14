@@ -1,5 +1,6 @@
 //! Dispatch CLI commands against the selected sandbox store.
 
+mod completion;
 mod diff;
 mod hooks;
 mod launch;
@@ -39,6 +40,7 @@ pub fn run(cli: Cli) -> Result<()> {
             follow,
             lines,
         } => systemd_service::logs(&name, follow, lines),
+        Command::Completion { shell, print } => completion::run(shell, print),
     }
 }
 

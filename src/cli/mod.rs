@@ -2,4 +2,4 @@
 
 mod types;
 
-pub use types::{ChangeSelection, Cli, Command, Launch};
+pub use types::{ChangeSelection, Cli, Command, Launch, Shell};

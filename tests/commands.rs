@@ -1892,3 +1892,32 @@ fn stop_and_logs_drive_the_sandbox_unit() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("systemctl failed"));
 }
+
+#[test]
+fn completion_installs_where_each_shell_loads_it() {
+    let f = Fixture::new();
+    let data = f.dir.path().join("data");
+    for (shell, path, marker) in [
+        (
+            "bash",
+            data.join("bash-completion/completions/sbl"),
+            "complete -F _sbl sbl",
+        ),
+        (
+            "fish",
+            f.dir.path().join("config/fish/completions/sbl.fish"),
+            "complete -c sbl",
+        ),
+    ] {
+        let output = f
+            .command()
+            .env("XDG_DATA_HOME", &data)
+            .args(["completion", shell])
+            .output()
+            .unwrap();
+        assert!(success(output).contains(&path.display().to_string()));
+        let installed = fs::read_to_string(&path).unwrap();
+        assert!(installed.contains(marker), "{installed}");
+        assert_eq!(f.ok(&["completion", shell, "--print"]), installed);
+    }
+}

@@ -1,7 +1,7 @@
 //! Sandbox management commands and the default launch syntax.
 
 use clap::{
-    Args, Parser, Subcommand,
+    Args, Parser, Subcommand, ValueEnum,
     builder::{OsStringValueParser, PathBufValueParser, TypedValueParser},
 };
 use std::{
@@ -34,7 +34,8 @@ const DEFAULT_SANDBOX_ROOT: &str = "/workspaces";
   sbl stop demo
   sbl diff demo -f \"$HOME/progs\"
   sbl merge demo -f \"$HOME/progs\"
-  sbl rm demo")]
+  sbl rm demo
+  sbl completion fish")]
 pub struct Cli {
     /// Private directory for named sandboxes
     #[arg(long, global = true, env = "SANDBOX_ROOT", value_name = "DIR", default_value = DEFAULT_SANDBOX_ROOT,
@@ -107,6 +108,25 @@ pub enum Command {
         #[arg(short = 'n', long, value_name = "COUNT")]
         lines: Option<u32>,
     },
+    /// Install shell completion for subcommands, options, sandbox and profile names
+    #[command(
+        after_help = "Bash loads the installed file through bash-completion. Without it, \
+source the file from ~/.bashrc, or add: source <(sbl completion bash --print)"
+    )]
+    Completion {
+        #[arg(value_enum)]
+        shell: Shell,
+        /// Write the script to standard output instead of installing it
+        #[arg(long)]
+        print: bool,
+    },
+}
+
+/// A shell that `sbl completion` supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Shell {
+    Bash,
+    Fish,
 }
 
 #[derive(Debug, Args)]

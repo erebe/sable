@@ -44,6 +44,7 @@ Use `sbl NAME` or `sbl launch NAME` to open a shell in a new or saved sandbox. W
 | `sbl list` or `sbl ls` | List named sandboxes in the current store. |
 | `sbl diff NAME [-f PATH]` | List added (A), modified (M), deleted (D) and replaced (R) paths under an absolute path (default `/`). A running sandbox can change during inspection. |
 | `sbl merge NAME [-f PATH] [-F] [-y] [--unsafe-ignore-lock]` | Apply changes under an absolute path (default `/`). `-F` or `--force` overrides timestamp conflicts. `-y` skips the prompt and is required without a terminal. `--unsafe-ignore-lock` merges even when the sandbox is busy (see [Merge behavior](#merge-behavior)). |
+| `sbl completion bash` or `sbl completion fish` | Install Tab completion for the shell. See [Shell completion](#shell-completion). |
 | `sbl remove NAME` or `sbl rm NAME` | Delete the saved sandbox. A running sandbox holds an exclusive lock against removal, merging (unless `--unsafe-ignore-lock`) or a second launch. |
 
 Both `diff` and `merge` accept `-f PATH` as shorthand for `--filter PATH`. Update any scripts that used `-f` for `--force` to use `-F` instead.
@@ -66,6 +67,26 @@ sbl stop demo
 - Output goes to the user journal. `sbl stop` sends SIGTERM to the program in the sandbox and waits for it to exit, so it can clean up first. A program that ignores SIGTERM is killed when systemd's stop timeout runs out.
 - Unit names do not include the store, so two stores cannot run a detached sandbox with the same name at once, and `stop` and `logs` act on whichever one is running.
 - Requires a systemd user session and `systemd-run` from systemd 254 or later.
+
+### Shell completion
+
+`sbl completion bash` or `sbl completion fish` installs a completion script for the current user, and `--print` writes it to standard output instead. Run it again after upgrading Sable to update the script.
+
+| Shell | Installed file | Loaded by |
+| --- | --- | --- |
+| bash | `$XDG_DATA_HOME/bash-completion/completions/sbl` (default `~/.local/share/...`) | bash-completion, on first use of `sbl` |
+| fish | `$XDG_CONFIG_HOME/fish/completions/sbl.fish` (default `~/.config/...`) | fish, on first use of `sbl` |
+
+Without bash-completion, bash does not read that directory. The command says so, and you can add `source <(sbl completion bash --print)` to `~/.bashrc` instead.
+
+Tab then completes:
+
+- subcommands and their options, and existing sandbox names wherever a `NAME` goes, including the short form `sbl NAME`. Names come from `sbl list` at each Tab, using the store given by `--sandbox-root` on the command line or `SANDBOX_ROOT`.
+- profile names from `$XDG_CONFIG_HOME/sable/profile.d` after `-p`, along with file paths.
+- the program after the sandbox name, then its arguments using that program's own completion (in bash, this needs bash-completion).
+- directories after `--sandbox-root` and `-f`/`--filter`.
+
+A sandbox named `completion` must now be opened with `sbl launch completion`, as with any name that matches a subcommand.
 
 ## Launch profiles
 
