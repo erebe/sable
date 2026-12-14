@@ -27,10 +27,12 @@ pub fn discover(dir: Option<PathBuf>, no_dbus: bool) -> Result<Layout> {
         let name = name.as_encoded_bytes();
         let desktop = name.starts_with(b"wayland-") || matches!(name, b"pipewire-0" | b"pulse");
         // dconf creates its own user file. JetBrains also needs its own AHP
-        // directory and station socket, whose PID can collide with a host PID.
+        // directory and station socket, whose PID can collide with a host PID,
+        // and its daemon deletes and rebinds its socket on startup.
         if name == b"dconf"
             || name.starts_with(b"air-ahp-")
             || name.starts_with(b"jb.station.ij.")
+            || name.starts_with(b"jetbrainsd-")
             || (no_dbus && !desktop)
         {
             continue;
@@ -71,6 +73,7 @@ mod tests {
         fs::create_dir(dir.join("dconf"))?;
         fs::create_dir(dir.join("air-ahp-test"))?;
         fs::write(dir.join("jb.station.ij.68.sock"), "")?;
+        fs::write(dir.join("jetbrainsd-9d69a1d1e900149b15f1268bf6eca1d7"), "")?;
         fs::write(dir.join("bus"), "")?;
         let layout = discover(Some(dir.clone()), false)?;
         assert_eq!(
