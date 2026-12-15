@@ -902,7 +902,13 @@ env:
     assert_eq!(run(false, "host-second"), "host-second");
     let saved = fs::read_to_string(f.store.join("demo/config.yaml")).unwrap();
     assert!(saved.lines().any(|line| line == "mounts:"));
-    assert!(!saved.contains("SBL_INHERITED"));
+    // The saved exec includes the script that reads SBL_INHERITED.
+    #[derive(serde::Deserialize)]
+    struct Saved {
+        env: std::collections::BTreeMap<String, String>,
+    }
+    let saved: Saved = serde_saphyr::from_str(&saved).unwrap();
+    assert!(!saved.env.contains_key("SBL_INHERITED"));
 }
 
 #[test]
@@ -1513,14 +1519,12 @@ layout:
     "#;
     run(&["launch", "demo", "--profile"], edit);
     fs::remove_file(&profile).unwrap();
-    // Reopen with just the name. The shell should see the original mappings
-    // and saved overlay data even though the YAML no longer exists.
+    // Override the saved edit script so the shell reads the checks from stdin.
     let mut child = f
         .command()
         .current_dir(home.join("hidden"))
-        .env("SHELL", "/bin/sh")
         .env("TEST_HOME", home)
-        .args(["demo"])
+        .args(["demo", "/bin/sh"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
