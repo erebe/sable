@@ -25,6 +25,22 @@ impl Layout {
             .any(|root| path.starts_with(root))
     }
 
+    /// Host paths under `root` that discovery leaves to these explicit mounts: each
+    /// mount covering an overlay source, so a parent automatic overlay never mounts
+    /// the same persistent upper/work directories a second time.
+    pub fn left_to_explicit_mounts(&self, root: &Path) -> Result<Vec<PathBuf>> {
+        let mut paths = Vec::new();
+        for mount in &self.entries {
+            let host = root.join(mount.path.strip_prefix("/")?);
+            if self.entries.iter().any(
+                |entry| matches!(&entry.kind, EntryKind::Overlay { src } if src.starts_with(&host)),
+            ) {
+                paths.push(host);
+            }
+        }
+        Ok(paths)
+    }
+
     /// Append entries in mount order.
     pub fn merge(mut self, other: Self) -> Self {
         self.entries.extend(other.entries);
@@ -92,18 +108,10 @@ impl Mounts {
             .context("reading /proc/self/mountinfo")?;
         let mounts = Self::select_mount(&table);
         let mut layout = Layout::default();
-        // Avoid mounting the same persistent upper/work directories twice.
         // When the profile covers an overlay source, leave its enclosing
         // profile mount (e.g. a tmpfs over home) to the profile alone.
         let mut excluded = profile.excluded_roots.clone();
-        for mount in &profile.entries {
-            let host = root.join(mount.path.strip_prefix("/")?);
-            if profile.entries.iter().any(
-                |entry| matches!(&entry.kind, EntryKind::Overlay { src } if src.starts_with(&host)),
-            ) {
-                excluded.push(host);
-            }
-        }
+        excluded.extend(profile.left_to_explicit_mounts(root)?);
         mounts.visit(root, Path::new("/"), &excluded, &mut layout.entries)?;
         Ok(layout)
     }
@@ -287,6 +295,38 @@ mod tests {
             !entries
                 .iter()
                 .any(|e| e.path.starts_with(&store) || e.path == local.join("covered"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_explicit_mounts_covering_an_overlay_source_are_left_to_the_profile() -> Result<()> {
+        let entry = |path: &str, kind| Entry {
+            path: path.into(),
+            kind,
+        };
+        let profile = Layout {
+            entries: vec![
+                entry("/home", EntryKind::Tmpfs { mode: None }),
+                entry(
+                    "/home/ada/work",
+                    EntryKind::Overlay {
+                        src: "/rootfs/home/ada/src".into(),
+                    },
+                ),
+                entry(
+                    "/home/ada/src",
+                    EntryKind::Bind {
+                        src: "/data".into(),
+                    },
+                ),
+                entry("/opt", EntryKind::ReadOnlyBind { src: "/opt".into() }),
+            ],
+            excluded_roots: vec!["/srv".into()],
+        };
+        assert_eq!(
+            profile.left_to_explicit_mounts(Path::new("/rootfs"))?,
+            [Path::new("/rootfs/home"), Path::new("/rootfs/home/ada/src")]
         );
         Ok(())
     }
