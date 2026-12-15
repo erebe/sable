@@ -221,12 +221,13 @@ impl From<Entry> for mounts::Entry {
     }
 }
 
-pub(super) fn load(sandbox: &Sandbox) -> Result<LaunchPlan> {
+/// Read the launch plan saved for an open sandbox.
+pub fn load(sandbox: &Sandbox) -> Result<LaunchPlan> {
     load_file(&sandbox.config_file())
 }
 
 /// Read a config without holding its sandbox's lock, see `Store::inspect_config`.
-pub(super) fn load_file(path: &Path) -> Result<LaunchPlan> {
+pub fn load_file(path: &Path) -> Result<LaunchPlan> {
     let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     ensure!(
         file.metadata()?.is_file(),
@@ -255,7 +256,7 @@ pub(super) fn save(sandbox: &Sandbox, plan: &LaunchPlan) -> Result<()> {
 
 /// Replace the config under the config lock. The atomic rename lets a concurrent
 /// launch or listing read either complete version without taking that lock.
-pub(super) fn replace(sandbox: &Sandbox, plan: &LaunchPlan) -> Result<()> {
+pub fn replace(sandbox: &Sandbox, plan: &LaunchPlan) -> Result<()> {
     write_complete(sandbox, plan)?.persist(sandbox.config_file())?;
     Ok(())
 }

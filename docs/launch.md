@@ -26,7 +26,7 @@ flowchart TD
 
 **Reopen.** Sable skips profile selection, the picker and automatic mount discovery. It ignores `-p` with a notice. A busy lock, unreadable config or missing required source stops the launch. Sable never falls back to a newly discovered layout for an existing name.
 
-**Change the saved mounts.** [`sbl layout`](../src/command/launch/saved_layout.rs) works on the plan's `extra` mounts in `config.yaml`. `list` reads the file through `Store::inspect_config` without taking the lock: a config is only ever published by renaming a complete file, so a running sandbox never exposes a partial one. It numbers the entries by destination, parents first and ties in mount order, and [`mount_table`](../src/command/launch/mount_table.rs) renders them with each column as wide as its widest cell. Row numbers are for display only.
+**Change the saved mounts.** [`sbl layout`](../src/command/layout/mod.rs) works on the plan's `extra` mounts in `config.yaml`. `list` reads the file through `Store::inspect_config` without taking the lock: a config is only ever published by renaming a complete file, so a running sandbox never exposes a partial one. It numbers the entries by destination, parents first and ties in mount order, and [`mount_table`](../src/command/layout/mount_table.rs) renders them with each column as wide as its widest cell. Row numbers are for display only.
 
 `add` and `remove` hold a separate config lock from reading the plan through replacing it. They lock the sandbox directory because replacing `config.yaml` changes its inode. Sandbox deletion takes both the runtime and config locks. A running sandbox holds only the runtime lock and keeps its current mounts. A concurrent launch reads either the old or the new plan.
 

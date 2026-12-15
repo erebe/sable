@@ -5,6 +5,7 @@ mod completion;
 mod diff;
 mod hooks;
 mod launch;
+mod layout;
 mod merge;
 mod systemd_service;
 
@@ -21,7 +22,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Launch(args) => launch::run(store, args),
         Command::List => store.list(),
         Command::Remove { name } => remove(&store, name),
-        Command::Layout(command) => launch::layout(&store, command),
+        Command::Layout(command) => layout::run(&store, command),
         Command::Diff(selection) => diff::run(&store, selection),
         Command::Merge {
             selection,

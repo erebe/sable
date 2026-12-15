@@ -3,18 +3,15 @@
 //! Changes only rewrite `config.yaml`, so they apply from the next launch. The
 //! automatic mounts discovered at creation stay as saved.
 
+mod mount_table;
+
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-use super::{
-    config, extra,
-    launch_plan::LaunchPlan,
-    mount_table,
-    profile::{Mappings, Mount, Sources},
-};
+use super::launch::{self, LaunchPlan, Mappings, Mount, Sources};
 use crate::{
     cli::{LayoutCommand, MountType},
     store::Store,
@@ -35,7 +32,7 @@ pub(super) fn run(store: &Store, command: LayoutCommand) -> Result<()> {
 }
 
 fn list(store: &Store, name: &str) -> Result<()> {
-    let plan = config::load_file(&store.inspect_config(name)?)?;
+    let plan = launch::load_config_file(&store.inspect_config(name)?)?;
     let entries = &plan.extra.entries;
     let numbered = (1..).zip(by_destination(&plan.extra).map(|index| &entries[index]));
     print!("{}", mount_table::render(numbered)?);
@@ -55,20 +52,20 @@ fn by_destination(layout: &Layout) -> impl Iterator<Item = usize> {
 
 fn add(store: &Store, name: &str, mount: Mount) -> Result<()> {
     let sandbox = store.open_for_layout(name)?;
-    let mut plan = config::load(&sandbox)?;
+    let mut plan = launch::load_config(&sandbox)?;
     let first_added = plan.extra.entries.len();
-    extra::append(&mut plan.extra, mount, &[])?;
-    extra::validate(&plan.extra, &plan.mounts)?;
+    launch::append_mount(&mut plan.extra, mount, &[])?;
+    launch::validate_mounts(&plan.extra, &plan.mounts)?;
     for entry in &plan.extra.entries[first_added..] {
         keep_store_hidden(entry, &store.root)?;
     }
     check_automatic_overlays(&plan)?;
-    config::replace(&sandbox, &plan).context("saving sandbox config")
+    launch::replace_config(&sandbox, &plan).context("saving sandbox config")
 }
 
 fn remove(store: &Store, name: &str, dst: &Path) -> Result<()> {
     let sandbox = store.open_for_layout(name)?;
-    let mut plan = config::load(&sandbox)?;
+    let mut plan = launch::load_config(&sandbox)?;
     // Later mounts cover earlier ones at the same destination.
     let Some(index) = plan
         .extra
@@ -84,7 +81,7 @@ fn remove(store: &Store, name: &str, dst: &Path) -> Result<()> {
     plan.extra.entries.remove(index);
     // Leave the remaining sources to the next launch, which rechecks them all: the
     // mount being removed may be the one whose source no longer exists.
-    config::replace(&sandbox, &plan).context("saving sandbox config")
+    launch::replace_config(&sandbox, &plan).context("saving sandbox config")
 }
 
 /// Build the profile mount the command line describes, so it expands like `layout.extra`.
@@ -193,7 +190,7 @@ mod tests {
             (MountType::File, "/etc/hosts", Some("/scratch/hosts")),
         ] {
             let mount = mount(mount_type, path.into(), dst.map(PathBuf::from))?;
-            extra::append(&mut layout, mount, &[])?;
+            launch::append_mount(&mut layout, mount, &[])?;
         }
         assert_eq!(
             layout.entries,

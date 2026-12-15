@@ -32,7 +32,8 @@ pub(super) fn expand(
     Ok(layout)
 }
 
-pub(super) fn append(layout: &mut Layout, mount: Mount, xdg_roots: &[PathBuf]) -> Result<()> {
+/// Expand one explicit mount at the end of the layout.
+pub fn append(layout: &mut Layout, mount: Mount, xdg_roots: &[PathBuf]) -> Result<()> {
     let (sources, mode, kind): (_, _, fn(PathBuf) -> EntryKind) = match mount {
         Mount::Tmpfs { dst } => {
             layout.entries.extend(dst.into_iter().map(|path| Entry {
@@ -80,9 +81,9 @@ pub(super) fn append(layout: &mut Layout, mount: Mount, xdg_roots: &[PathBuf]) -
     Ok(())
 }
 
-// Recheck host paths on every launch. In particular, a file can now point at
-// its own writable bind destination even if the original profile was safe.
-pub(super) fn validate(layout: &Layout, mounts: &Layout) -> Result<()> {
+/// Recheck host paths on every launch. In particular, a file can now point at
+/// its own writable bind destination even if the original profile was safe.
+pub fn validate(layout: &Layout, mounts: &Layout) -> Result<()> {
     for (index, Entry { path, kind }) in layout.entries.iter().enumerate() {
         validate_path("dst", path)?;
         let src = match kind {
