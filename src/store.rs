@@ -4,8 +4,10 @@ use anyhow::{Context, Result, bail, ensure};
 use rustix::{fs::OFlags, process::getuid};
 use std::{
     fs::{self, DirBuilder, File, Permissions, TryLockError},
+    io::ErrorKind,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 // Entries of a sandbox directory. The Bash version reads the same names.
@@ -195,6 +197,37 @@ impl Sandbox {
         self.path.join(CONFIG)
     }
 
+    /// Host paths modified after this time conflict with a merge: the sandbox's
+    /// creation, or its last full merge. Sandboxes from before the stamp existed
+    /// fall back to the age of the upper layer.
+    pub fn baseline(&self) -> Result<SystemTime> {
+        let stamp = self.path.join(CREATED);
+        match stamp.symlink_metadata() {
+            Ok(meta) => {
+                ensure!(meta.is_file(), "invalid {CREATED} stamp");
+                Ok(meta.modified()?)
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                eprintln!("Warning: no {CREATED} stamp, using the age of {UPPER}/");
+                Ok(self.upper().metadata()?.modified()?)
+            }
+            Err(error) => Err(error).with_context(|| format!("checking {}", stamp.display())),
+        }
+    }
+
+    /// Measure later conflicts from now. Only a full merge may call this: a partial
+    /// one would hide conflicts outside the merged subtree.
+    pub fn mark_merged(&self) -> Result<()> {
+        File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+            .open(self.path.join(CREATED))?
+            .set_modified(SystemTime::now())?;
+        Ok(())
+    }
+
     pub fn prepare_layers(&self, path: &Path) -> Result<(PathBuf, PathBuf)> {
         let upper = layer_dir(&self.upper(), path)?;
         let work = layer_dir(&self.work(), path)?;
@@ -238,4 +271,56 @@ fn layer_dir(base: &Path, path: &Path) -> Result<PathBuf> {
         );
     }
     Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn temp_store() -> Result<(tempfile::TempDir, Store)> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::new(&temp.path().join("store"))?;
+        Ok((temp, store))
+    }
+
+    fn set_modified(path: &Path, time: SystemTime) -> Result<()> {
+        File::open(path)?.set_modified(time)?;
+        Ok(())
+    }
+
+    fn long_ago() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000)
+    }
+
+    #[test]
+    fn merge_baseline_is_the_creation_stamp_until_a_full_merge() -> Result<()> {
+        let (_temp, store) = temp_store()?;
+        let sandbox = store.open("demo", Mode::Create)?;
+        set_modified(&sandbox.path.join(CREATED), long_ago())?;
+        assert_eq!(sandbox.baseline()?, long_ago());
+        sandbox.mark_merged()?;
+        assert!(sandbox.baseline()? > long_ago());
+        Ok(())
+    }
+
+    #[test]
+    fn merge_baseline_falls_back_to_the_upper_layer_without_a_stamp() -> Result<()> {
+        let (_temp, store) = temp_store()?;
+        let sandbox = store.open("demo", Mode::Create)?;
+        fs::remove_file(sandbox.path.join(CREATED))?;
+        set_modified(&sandbox.upper(), long_ago())?;
+        assert_eq!(sandbox.baseline()?, long_ago());
+        Ok(())
+    }
+
+    #[test]
+    fn merge_baseline_rejects_a_stamp_that_is_not_a_file() -> Result<()> {
+        let (_temp, store) = temp_store()?;
+        let sandbox = store.open("demo", Mode::Create)?;
+        fs::remove_file(sandbox.path.join(CREATED))?;
+        fs::create_dir(sandbox.path.join(CREATED))?;
+        assert!(sandbox.baseline().is_err());
+        Ok(())
+    }
 }

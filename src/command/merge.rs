@@ -1,11 +1,11 @@
 //! Check conflicts and apply only the entries selected by the overlay scan.
 
 use anyhow::{Context, Result, bail, ensure};
-use rustix::fs::{Access, OFlags, access};
+use rustix::fs::{Access, access};
 use std::{
-    fs::{self, File},
+    fs,
     io::{self, IsTerminal, Write},
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    os::unix::ffi::OsStrExt,
     path::Path,
     process::{Command, Stdio},
     time::SystemTime,
@@ -27,17 +27,7 @@ pub(super) fn run(
     let sandbox = store.open_existing(&selection.name, lock)?;
     let filter = selection.filter.as_path();
     let upper = sandbox.upper();
-    let stamp = sandbox.path.join(".created");
-    let baseline = match metadata(&stamp)? {
-        Some(m) => {
-            ensure!(m.is_file(), "invalid .created stamp");
-            m.modified()?
-        }
-        None => {
-            eprintln!("Warning: no .created stamp, using the age of upper/");
-            upper.metadata()?.modified()?
-        }
-    };
+    let baseline = sandbox.baseline()?;
     let changes = changes::scan(&upper, filter)?;
     if changes.is_empty() {
         println!("nothing to merge");
@@ -68,15 +58,8 @@ pub(super) fn run(
     }
     apply(&changes, &upper)
         .context("merge failed, some host changes may already have been applied")?;
-    // Advancing the shared timestamp would hide conflicts outside a partial merge.
     if filter == Path::new("/") {
-        File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
-            .open(stamp)?
-            .set_modified(SystemTime::now())?;
+        sandbox.mark_merged()?;
     }
     println!(
         "merged {} change(s). Saved overlay retained at {}",
