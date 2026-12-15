@@ -166,6 +166,8 @@ Hooks run outside the sandbox, as you, in the directory where you ran `sbl` and 
 
 Like the other settings, hooks are saved in `config.yaml` when the sandbox is created and reused on reopen. Editing the profile later does not change existing sandboxes.
 
+`exec` and each hook command must name a nonempty program. Arguments may be empty, but neither the program nor its arguments may contain a NUL byte. An empty hook list (`[]`) runs nothing. An empty command inside it (`[[]]`) is invalid. If a saved command is invalid, Sable refuses to reopen the sandbox. `sbl rm` warns and skips `post_delete` but still removes the sandbox.
+
 The `layout` mapping has three optional fields. Sable excludes paths in `hide.src` during discovery, applies `auto` to eligible directories, then applies the mounts in `extra` in the order listed. This example makes automatic mounts read-only and exposes selected paths inside a temporary home directory.
 
 ```yaml

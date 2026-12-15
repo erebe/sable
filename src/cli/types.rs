@@ -64,6 +64,8 @@ impl Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Run a program in a sandbox (default)
+    ///
+    /// Reopening requires valid saved exec and hook commands, even with a program override.
     #[command(after_help = "Example: sbl launch demo -p development")]
     Launch(Launch),
     /// List named sandboxes
@@ -87,6 +89,8 @@ pub enum Command {
         unsafe_ignore_lock: bool,
     },
     /// Delete a sandbox and all its saved changes, then run its post_delete hook
+    ///
+    /// A damaged config skips the hook with a warning but does not prevent deletion.
     #[command(visible_aliases = &["rm", "delete"])]
     Remove {
         #[arg(value_parser = name)]

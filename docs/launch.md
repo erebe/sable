@@ -52,6 +52,8 @@ flowchart TD
 
 The [config serializer](../src/command/launch/config.rs) writes its own YAML format. The input profile describes choices. The saved config records their results.
 
+Profiles accept a program string or an argument list. Saved `exec` and hook commands always use argument lists. Both parsers construct a checked [Argv](../src/command/argv.rs) before dispatch: the program must be nonempty and no argument may contain a NUL byte. Invalid saved commands stop a reopen even if the caller supplies a program override. Removal treats them like any other damaged config: warn and skip the hook.
+
 | Lifetime | Data | Used for |
 | --- | --- | --- |
 | Saved in `config.yaml` | `root`, `mounts`, `profile` (the plan's `extra`), `no_net`, `no_dbus`, `env`, `hooks`, and `ch_dir` and `exec` when set. `exec` holds the program given at creation, or else the profile's | Rebuild the same ordered mounts and settings on reopen |

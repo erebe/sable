@@ -9,10 +9,11 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use super::argv::Argv;
 use crate::store::Store;
 
 /// Commands run in order for one event, each a program followed by its arguments.
-pub(crate) type Commands = Vec<Vec<String>>;
+pub(super) type Commands = Vec<Argv>;
 
 /// Commands saved in `config.yaml`. An empty list runs nothing.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -63,9 +64,9 @@ impl Event {
 
 /// Run each command once the previous one has exited. Commands are independent:
 /// a failure is reported and the next command still runs.
-pub(crate) fn run(commands: &[Vec<String>], target: &Target, event: Event) {
+pub(super) fn run(commands: &[Argv], target: &Target, event: Event) {
     for argv in commands {
-        let program = argv.first().map_or("", String::as_str);
+        let program = argv.program();
         match command(argv, target, event).status() {
             Ok(status) if status.success() => {}
             Ok(status) => eprintln!(
@@ -82,17 +83,14 @@ pub(crate) fn run(commands: &[Vec<String>], target: &Target, event: Event) {
 
 /// Run the commands on another thread so the caller is not delayed. Returns nothing
 /// to wait for when there are no commands.
-pub(crate) fn spawn(commands: Commands, target: Target, event: Event) -> Option<JoinHandle<()>> {
+pub(super) fn spawn(commands: Commands, target: Target, event: Event) -> Option<JoinHandle<()>> {
     (!commands.is_empty()).then(|| thread::spawn(move || run(&commands, &target, event)))
 }
 
-fn command(argv: &[String], target: &Target, event: Event) -> Command {
-    let (program, args) = argv
-        .split_first()
-        .expect("hook commands are validated to name a program");
-    let mut command = Command::new(program);
+fn command(argv: &Argv, target: &Target, event: Event) -> Command {
+    let mut command = Command::new(argv.program());
     command
-        .args(args)
+        .args(argv.args())
         .env("SABLE_HOOK", event.name())
         .env("SANDBOX_NAME", &target.name)
         .env("SANDBOX", &target.dir)
@@ -129,8 +127,8 @@ mod tests {
     }
 
     #[test]
-    fn hooks_receive_the_sandbox_and_event_details() {
-        let argv = ["notify".to_owned(), "a b".to_owned()];
+    fn hooks_receive_the_sandbox_and_event_details() -> anyhow::Result<()> {
+        let argv = Argv::new("post_launch", vec!["notify".into(), "a b".into()])?;
         let command = command(&argv, &target(), Event::Launched { pid: 42 });
         assert_eq!(command.get_program(), "notify");
         assert_eq!(command.get_args().collect::<Vec<_>>(), ["a b"]);
@@ -147,11 +145,12 @@ mod tests {
                 "{expected:?}"
             );
         }
+        Ok(())
     }
 
     #[test]
-    fn only_the_stop_hook_receives_the_exit_status() {
-        let argv = ["true".to_owned()];
+    fn only_the_stop_hook_receives_the_exit_status() -> anyhow::Result<()> {
+        let argv = Argv::new("post_stop", vec!["true".into()])?;
         let stop = command(&argv, &target(), Event::Stopped { exit_code: 143 });
         assert!(env(&stop).contains(&(OsStr::new("SANDBOX_EXIT_STATUS"), OsStr::new("143"))));
         let rm = command(&argv, &target(), Event::Deleted);
@@ -160,5 +159,6 @@ mod tests {
                 .is_some_and(|key| ["SANDBOX_PID", "SANDBOX_EXIT_STATUS"].contains(&key))
         }));
         assert!(env(&rm).contains(&(OsStr::new("SABLE_HOOK"), OsStr::new("post_delete"))));
+        Ok(())
     }
 }

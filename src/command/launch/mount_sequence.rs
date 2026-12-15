@@ -12,6 +12,7 @@ use std::{
 };
 
 use super::launch_plan::LaunchPlan;
+use crate::command::argv::Argv;
 use crate::utils::{
     bwrap::Bind,
     dns_resolver, gpu,
@@ -170,16 +171,12 @@ pub(super) fn assemble(
 }
 
 /// The command line wins over the saved exec, which wins over the user's shell.
-pub(super) fn program(
-    argv: Vec<OsString>,
-    exec: Option<Vec<String>>,
-    shell: OsString,
-) -> Vec<OsString> {
+pub(super) fn program(argv: Vec<OsString>, exec: Option<Argv>, shell: OsString) -> Vec<OsString> {
     if !argv.is_empty() {
         return argv;
     }
     match exec {
-        Some(exec) => exec.into_iter().map(Into::into).collect(),
+        Some(exec) => exec.into_vec().into_iter().map(Into::into).collect(),
         None => vec![shell],
     }
 }
@@ -538,14 +535,15 @@ mod tests {
     }
 
     #[test]
-    fn the_command_line_wins_over_the_saved_exec_which_wins_over_the_shell() {
+    fn the_command_line_wins_over_the_saved_exec_which_wins_over_the_shell() -> Result<()> {
         let shell = || OsString::from("/bin/zsh");
-        let exec = || Some(vec!["herdr".to_owned(), "server".to_owned()]);
+        let exec = Some(Argv::new("exec", vec!["herdr".into(), "server".into()])?);
         assert_eq!(
-            program(vec!["bash".into()], exec(), shell()),
+            program(vec!["bash".into()], exec.clone(), shell()),
             [OsString::from("bash")]
         );
-        assert_eq!(program(Vec::new(), exec(), shell()), ["herdr", "server"]);
+        assert_eq!(program(Vec::new(), exec, shell()), ["herdr", "server"]);
         assert_eq!(program(Vec::new(), None, shell()), [shell()]);
+        Ok(())
     }
 }

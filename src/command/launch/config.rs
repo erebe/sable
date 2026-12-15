@@ -2,12 +2,12 @@
 
 use super::launch_plan::LaunchPlan;
 use crate::{
-    command::hooks::{Commands, Hooks},
+    command::{argv::Argv, hooks::Hooks},
     store::Sandbox,
     utils::mounts,
 };
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -29,38 +29,59 @@ struct ConfigFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ch_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    exec: Option<Vec<String>>,
+    exec: Option<SavedCommand>,
     #[serde(default)]
     hooks: HookList,
+}
+
+// Unlike profiles, saved commands are always argument lists, never scalars.
+#[derive(Deserialize)]
+#[serde(try_from = "Vec<String>")]
+struct SavedCommand(Argv);
+
+impl TryFrom<Vec<String>> for SavedCommand {
+    type Error = anyhow::Error;
+
+    fn try_from(argv: Vec<String>) -> Result<Self> {
+        Argv::new("saved command", argv).map(Self)
+    }
+}
+
+impl Serialize for SavedCommand {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        self.0.as_slice().serialize(serializer)
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HookList {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    post_launch: Commands,
+    post_launch: Vec<SavedCommand>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    post_stop: Commands,
+    post_stop: Vec<SavedCommand>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    post_delete: Commands,
+    post_delete: Vec<SavedCommand>,
 }
 
 impl From<&Hooks> for HookList {
     fn from(hooks: &Hooks) -> Self {
+        let save = |commands: &[Argv]| commands.iter().cloned().map(SavedCommand).collect();
         Self {
-            post_launch: hooks.post_launch.clone(),
-            post_stop: hooks.post_stop.clone(),
-            post_delete: hooks.post_delete.clone(),
+            post_launch: save(&hooks.post_launch),
+            post_stop: save(&hooks.post_stop),
+            post_delete: save(&hooks.post_delete),
         }
     }
 }
 
 impl From<HookList> for Hooks {
     fn from(list: HookList) -> Self {
+        let load = |commands: Vec<SavedCommand>| commands.into_iter().map(|cmd| cmd.0).collect();
         Self {
-            post_launch: list.post_launch,
-            post_stop: list.post_stop,
-            post_delete: list.post_delete,
+            post_launch: load(list.post_launch),
+            post_stop: load(list.post_stop),
+            post_delete: load(list.post_delete),
         }
     }
 }
@@ -108,7 +129,7 @@ impl From<&LaunchPlan> for ConfigFile {
             no_dbus: plan.no_dbus,
             env: plan.env.clone(),
             ch_dir: plan.ch_dir.clone(),
-            exec: plan.exec.clone(),
+            exec: plan.exec.clone().map(SavedCommand),
             hooks: (&plan.hooks).into(),
         }
     }
@@ -124,7 +145,7 @@ impl From<ConfigFile> for LaunchPlan {
             no_dbus: config.no_dbus,
             env: config.env,
             ch_dir: config.ch_dir,
-            exec: config.exec,
+            exec: config.exec.map(|cmd| cmd.0),
             hooks: config.hooks.into(),
         }
     }
@@ -284,19 +305,21 @@ hooks:
         assert_eq!(plan.env["LITERAL"], "value: # text");
         assert_eq!(plan.ch_dir.as_deref(), Some(Path::new("/work/café")));
         assert_eq!(
-            plan.exec.as_deref(),
+            plan.exec.as_ref().map(Argv::as_slice),
             Some(&["bash", "-c", r#"echo "$0""#].map(String::from)[..])
         );
         assert_eq!(
-            plan.hooks,
-            Hooks {
-                post_launch: vec![
-                    vec!["notify-send".into(), "started".into()],
-                    vec!["touch".into(), "/tmp/launched".into()],
-                ],
-                post_stop: Vec::new(),
-                post_delete: vec![vec!["rm".into(), "-rf".into(), "/cache/café".into()]],
-            }
+            plan.hooks.post_launch[0].as_slice(),
+            ["notify-send", "started"]
+        );
+        assert_eq!(
+            plan.hooks.post_launch[1].as_slice(),
+            ["touch", "/tmp/launched"]
+        );
+        assert!(plan.hooks.post_stop.is_empty());
+        assert_eq!(
+            plan.hooks.post_delete[0].as_slice(),
+            ["rm", "-rf", "/cache/café"]
         );
         let overlay = &plan.extra.entries[4];
         assert_eq!(overlay.path, PathBuf::from("/work/café"));

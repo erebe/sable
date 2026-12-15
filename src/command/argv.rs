@@ -19,6 +19,18 @@ impl Argv {
         Ok(Self(argv))
     }
 
+    pub(super) fn program(&self) -> &str {
+        &self.0[0]
+    }
+
+    pub(super) fn args(&self) -> &[String] {
+        &self.0[1..]
+    }
+
+    pub(super) fn as_slice(&self) -> &[String] {
+        &self.0
+    }
+
     pub(super) fn into_vec(self) -> Vec<String> {
         self.0
     }

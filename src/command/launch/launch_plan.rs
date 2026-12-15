@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     cli::Launch,
-    command::hooks::Hooks,
+    command::{argv::Argv, hooks::Hooks},
     store::{Mode, Sandbox, Store},
     utils::mounts::{Entry, EntryKind, Layout, Mounts},
 };
@@ -38,7 +38,7 @@ pub struct LaunchPlan {
     pub ch_dir: Option<PathBuf>,
     /// Program and arguments to run when the command line names none: the program given
     /// when the sandbox was created, or else the profile's `exec`.
-    pub exec: Option<Vec<String>>,
+    pub exec: Option<Argv>,
     /// Host commands to run after the sandbox launches, stops or is removed.
     pub hooks: Hooks,
 }
@@ -75,7 +75,7 @@ impl LaunchPlan {
                 .with_context(|| format!("resolving profile {}", file.display()))?,
             None => Self::discover(Profile::default(), &store.root, &args.dirs.xdg_roots)?,
         };
-        plan.exec = creation_exec(&args.argv, plan.exec.take());
+        plan.exec = creation_exec(&args.argv, plan.exec.take())?;
         let sandbox = store.open(&args.name, Mode::Create)?;
         config::save(&sandbox, &plan).context("saving sandbox config")?;
         Ok((sandbox, plan))
@@ -103,7 +103,7 @@ impl LaunchPlan {
             no_dbus: profile.no_dbus,
             env: profile.env.0,
             ch_dir: profile.ch_dir,
-            exec: profile.exec.map(|exec| exec.0.into_vec()),
+            exec: profile.exec.map(|exec| exec.0),
             hooks: profile.hooks.into(),
         })
     }
@@ -111,19 +111,19 @@ impl LaunchPlan {
 
 /// Remember the program given at creation so a bare reopen runs it again.
 /// The saved config stores UTF-8 strings, so other arguments keep the profile's exec.
-fn creation_exec(argv: &[OsString], profile_exec: Option<Vec<String>>) -> Option<Vec<String>> {
+fn creation_exec(argv: &[OsString], profile_exec: Option<Argv>) -> Result<Option<Argv>> {
     if argv.is_empty() {
-        return profile_exec;
+        return Ok(profile_exec);
     }
     match argv
         .iter()
         .map(|arg| arg.to_str().map(str::to_owned))
         .collect::<Option<Vec<_>>>()
     {
-        Some(argv) => Some(argv),
+        Some(argv) => Argv::new("exec", argv).map(Some),
         None => {
             eprintln!("Not saving a program with non-UTF-8 arguments for later launches");
-            profile_exec
+            Ok(profile_exec)
         }
     }
 }
@@ -148,19 +148,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn creation_saves_the_command_line_program_over_the_profile_exec() {
+    fn creation_saves_the_command_line_program_over_the_profile_exec() -> Result<()> {
         use std::os::unix::ffi::OsStringExt;
 
-        let profile = || Some(vec!["herdr".to_owned(), "server".to_owned()]);
+        let profile = Some(Argv::new("exec", vec!["herdr".into(), "server".into()])?);
         let given = ["bash".into(), "-l".into()];
         assert_eq!(
-            creation_exec(&given, profile()),
-            Some(vec!["bash".into(), "-l".into()])
+            creation_exec(&given, profile.clone())?,
+            Some(Argv::new("exec", vec!["bash".into(), "-l".into()])?)
         );
-        assert_eq!(creation_exec(&[], profile()), profile());
-        assert_eq!(creation_exec(&[], None), None);
+        assert_eq!(creation_exec(&[], profile.clone())?, profile);
+        assert_eq!(creation_exec(&[], None)?, None);
         let invalid = [OsString::from_vec(vec![0xff])];
-        assert_eq!(creation_exec(&invalid, profile()), profile());
+        assert_eq!(creation_exec(&invalid, profile.clone())?, profile);
+        Ok(())
     }
 
     #[test]

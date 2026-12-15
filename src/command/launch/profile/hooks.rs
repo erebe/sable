@@ -20,8 +20,7 @@ pub struct Hooks {
 
 impl From<Hooks> for hooks::Hooks {
     fn from(profile: Hooks) -> Self {
-        let argv =
-            |commands: Vec<Exec>| commands.into_iter().map(|exec| exec.0.into_vec()).collect();
+        let argv = |commands: Vec<Exec>| commands.into_iter().map(|exec| exec.0).collect();
         Self {
             post_launch: argv(profile.post_launch),
             post_stop: argv(profile.post_stop),
@@ -41,17 +40,15 @@ mod tests {
             "{post_launch: [notify-send, [sh, -c, 'echo $SANDBOX_NAME']], post_delete: [cleanup]}",
         )?
         .into();
+        assert_eq!(parsed.post_launch.len(), 2);
+        assert_eq!(parsed.post_launch[0].as_slice(), ["notify-send"]);
         assert_eq!(
-            parsed,
-            hooks::Hooks {
-                post_launch: vec![
-                    vec!["notify-send".into()],
-                    vec!["sh".into(), "-c".into(), "echo $SANDBOX_NAME".into()],
-                ],
-                post_stop: Vec::new(),
-                post_delete: vec![vec!["cleanup".into()]],
-            }
+            parsed.post_launch[1].as_slice(),
+            ["sh", "-c", "echo $SANDBOX_NAME"]
         );
+        assert!(parsed.post_stop.is_empty());
+        assert_eq!(parsed.post_delete.len(), 1);
+        assert_eq!(parsed.post_delete[0].as_slice(), ["cleanup"]);
         Ok(())
     }
 
