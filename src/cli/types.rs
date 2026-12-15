@@ -143,6 +143,8 @@ pub enum LayoutCommand {
     /// Press s to cycle sources: Full, Extra (explicit) and AutoMounts (automatic).
     /// Press f to filter mount types. Space toggles a type, Enter applies, Esc cancels.
     /// The tree shows three levels below /. Press a to add or d to delete an explicit mount.
+    /// In the add form, type from /, select a folder with ↑/↓ and press Tab to complete it.
+    /// Enter advances or saves on the last field. Shift+Tab goes back.
     /// Use the arrows or hjkl to navigate, Enter or Space to toggle a branch and q to quit.
     /// Pipes and redirects get the full table. Session-only mounts are not saved or listed.
     View {

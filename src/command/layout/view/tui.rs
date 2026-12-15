@@ -119,7 +119,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, store: &Store, name: &str) -> Re
                 KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
                 KeyCode::Char('s') => views.rotate_left(1),
                 KeyCode::Char('f') => editor = Some(Editor::Filter(Picker::new(types))),
-                KeyCode::Char('a') => editor = Some(Editor::add()),
+                KeyCode::Char('a') => editor = Some(Editor::add(&plan.root)),
                 KeyCode::Char('d') => {
                     editor = Some(Editor::delete(tree.current().and_then(|node| node.mount)))
                 }
