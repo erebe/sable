@@ -88,13 +88,7 @@ fn cell(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn entry(path: &str, kind: EntryKind) -> Entry {
-        Entry {
-            path: path.into(),
-            kind,
-        }
-    }
+    use crate::command::layout::tests::entry;
 
     #[test]
     fn columns_are_as_wide_as_their_widest_cell() -> Result<()> {

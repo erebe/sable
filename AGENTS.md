@@ -25,6 +25,7 @@ cargo test
   - `mount_sequence.rs`: probes the host session and assembles the plan and session into ordered Bubblewrap steps, without touching the host. Mount-order rules and their unit tests live here.
   - `run.rs`: applies the steps to the `bwrap` command, runs it and fires the launch hooks.
 - `src/command/layout/`: `sbl layout` inspects and changes the explicit mounts in an existing sandbox's `config.yaml`.
+  - `mod.rs`: dispatches each subcommand to `list.rs`, `add.rs` or `remove.rs`.
   - `mount_table.rs`: renders those mounts as the aligned table of `sbl layout list`.
 - `src/utils/`: mounts discovery, Bubblewrap argument builder and session discovery.
 - `src/store.rs`: the sandbox store. The only module that knows the sandbox directory layout (`upper/`, `work/`, `.lock`, `.created`, `config.yaml`), shared with the Bash version.
