@@ -54,10 +54,6 @@ fn remove(store: &Store, name: String) -> Result<()> {
         .unwrap_or_default();
     sandbox.remove()?;
     drop(sandbox);
-    let target = Target {
-        store: store.root.clone(),
-        name,
-    };
-    hooks::run(&commands, &target, Event::Deleted);
+    hooks::run(&commands, &Target::new(store, name), Event::Deleted);
     Ok(())
 }

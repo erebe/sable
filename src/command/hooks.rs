@@ -9,6 +9,8 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use crate::store::Store;
+
 /// Commands run in order for one event, each a program followed by its arguments.
 pub(crate) type Commands = Vec<Vec<String>>;
 
@@ -26,8 +28,20 @@ pub(crate) struct Hooks {
 /// The sandbox a hook is about.
 #[derive(Debug, Clone)]
 pub(crate) struct Target {
-    pub store: PathBuf,
-    pub name: String,
+    store: PathBuf,
+    dir: PathBuf,
+    name: String,
+}
+
+impl Target {
+    /// Resolve the paths now: `sbl rm` runs its hook after the directory is gone.
+    pub(crate) fn new(store: &Store, name: String) -> Self {
+        Self {
+            store: store.root.clone(),
+            dir: store.sandbox_dir(&name),
+            name,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -81,7 +95,7 @@ fn command(argv: &[String], target: &Target, event: Event) -> Command {
         .args(args)
         .env("SABLE_HOOK", event.name())
         .env("SANDBOX_NAME", &target.name)
-        .env("SANDBOX", target.store.join(&target.name))
+        .env("SANDBOX", &target.dir)
         .env("SANDBOX_ROOT", &target.store);
     match event {
         Event::Launched { pid } => {
@@ -101,10 +115,10 @@ mod tests {
     use std::ffi::OsStr;
 
     fn target() -> Target {
-        Target {
-            store: "/store".into(),
-            name: "demo".into(),
-        }
+        let store = Store {
+            root: "/store".into(),
+        };
+        Target::new(&store, "demo".into())
     }
 
     fn env(command: &Command) -> Vec<(&OsStr, &OsStr)> {

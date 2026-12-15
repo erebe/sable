@@ -80,10 +80,7 @@ pub fn run(store: Store, mut args: Launch) -> Result<()> {
     if let Some(dir) = working_dir {
         builder.bwrap.chdir(&dir);
     }
-    let target = Target {
-        store: store.root,
-        name: args.name,
-    };
+    let target = Target::new(&store, args.name);
     let (status, post_launch) = {
         let (commands, target) = (hooks.post_launch, target.clone());
         // The hook runs alongside the program, which it must not delay.
