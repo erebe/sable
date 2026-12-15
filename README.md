@@ -281,7 +281,7 @@ Expansion happens in place, in program order. Missing directories are skipped. T
 
 ## Storage and visibility
 
-The store defaults to `/workspaces`. Set `SANDBOX_ROOT` to change it, for example to `/var/tmp/sandboxes-$UID`. Pass `--sandbox-root DIR` to override it for one invocation. Use a dedicated private directory owned by your user (mode 0700). The launcher creates missing directories when starting a named sandbox. The backing filesystem must support OverlayFS upper layers. The store should be outside your working tree and any shared runtime directories.
+The store defaults to `/workspaces`. Set `SANDBOX_ROOT` to change it, for example to `/var/tmp/sandboxes-$UID`. Pass `--sandbox-root DIR` to override it for one invocation. Use a dedicated private directory owned by your user (mode 0700). Root may also use another user's store, so `sudo sbl` reaches that user's sandboxes; it then runs their `config.yaml` hooks and merges their upper layer as root. The launcher creates missing directories when starting a named sandbox. The backing filesystem must support OverlayFS upper layers. The store should be outside your working tree and any shared runtime directories.
 
 With the default store, `sbl demo` sets `SANDBOX=/workspaces/demo` and `SANDBOX_NAME=demo`. Under the host path, `upper/` mirrors saved changes and deletion markers. The kernel manages `work/`. The `.created` timestamp records creation or the last successful full merge. Both implementations use `.lock` for coordination.
 

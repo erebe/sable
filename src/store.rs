@@ -1,7 +1,10 @@
 //! The on-disk layout and advisory locks are shared with the Bash version.
 
 use anyhow::{Context, Result, bail, ensure};
-use rustix::{fs::OFlags, process::getuid};
+use rustix::{
+    fs::OFlags,
+    process::{Uid, getuid},
+};
 use std::{
     fs::{self, DirBuilder, File, Permissions, TryLockError},
     io::ErrorKind,
@@ -70,7 +73,7 @@ impl Store {
             .symlink_metadata()
             .with_context(|| format!("opening sandbox store {}", self.root.display()))?;
         ensure!(
-            meta.is_dir() && meta.uid() == getuid().as_raw() && meta.mode() & 0o077 == 0,
+            meta.is_dir() && usable_by(meta.uid(), getuid()) && meta.mode() & 0o077 == 0,
             "{} must be a private directory owned by you (mode 0700)",
             self.root.display()
         );
@@ -172,11 +175,18 @@ impl Store {
 fn check_sandbox(path: &Path) -> Result<()> {
     ensure!(
         path.symlink_metadata()
-            .is_ok_and(|m| m.is_dir() && m.uid() == getuid().as_raw()),
+            .is_ok_and(|m| m.is_dir() && usable_by(m.uid(), getuid())),
         "no sandbox directory at {}",
         path.display()
     );
     Ok(())
+}
+
+/// Root may use a store owned by another user, so `sudo sbl` reaches that
+/// user's sandboxes. It then trusts content the owner can write: hooks in
+/// `config.yaml` run as root and merges copy `upper/` onto the host as root.
+fn usable_by(owner: u32, caller: Uid) -> bool {
+    caller.is_root() || owner == caller.as_raw()
 }
 
 fn check_layers(path: &Path, create: bool) -> Result<()> {
@@ -328,6 +338,14 @@ mod tests {
         set_modified(&sandbox.upper(), long_ago())?;
         assert_eq!(sandbox.baseline()?, long_ago());
         Ok(())
+    }
+
+    #[test]
+    fn only_the_owner_or_root_may_use_a_store() {
+        let owner = 1000;
+        assert!(usable_by(owner, Uid::from_raw(owner)));
+        assert!(usable_by(owner, Uid::ROOT));
+        assert!(!usable_by(owner, Uid::from_raw(1001)));
     }
 
     #[test]
