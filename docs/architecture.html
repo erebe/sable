@@ -153,11 +153,11 @@ code{font-family:'Geist Mono',ui-monospace,monospace;font-size:.9em}
 </svg>
 </div>
 <h2>Inside <code>sbl launch</code></h2>
-<p class="lede"><code>LaunchPlan::prepare_sandbox</code> returns a locked sandbox and its plan; <code>launch::run</code> joins that plan with the current session and builds the <code>bwrap</code> command.</p>
+<p class="lede"><code>LaunchPlan::prepare_sandbox</code> returns a locked sandbox and its plan; <code>launch::run</code> probes the current session, assembles the ordered mount sequence and applies it to the <code>bwrap</code> command.</p>
 <div class="diagram-container">
 <svg viewBox="0 0 1280 480" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="sable-launch-title sable-launch-desc">
 <title id="sable-launch-title">How sbl launch builds a sandbox</title>
-<desc id="sable-launch-desc">On first launch a profile is resolved, expanded and combined with discovered host mounts into a LaunchPlan saved to config.yaml; reopening loads that plan, and LaunchBuilder adds session mounts and builds the bwrap arguments.</desc>
+<desc id="sable-launch-desc">On first launch a profile is resolved, expanded and combined with discovered host mounts into a LaunchPlan saved to config.yaml; reopening loads that plan. The mount sequence combines it with the probed host session into ordered steps, which become the bwrap arguments.</desc>
 <defs>
 <marker id="lp-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
 <marker id="lp-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
@@ -219,20 +219,20 @@ code{font-family:'Geist Mono',ui-monospace,monospace;font-size:.9em}
 <text x="816" y="211" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">LaunchPlan</text>
 <text x="816" y="227" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">root · mounts · env</text>
 </g>
-<g data-node="LaunchBuilder">
+<g data-node="Mount sequence">
 <rect x="968" y="168" width="176" height="72" rx="6" fill="#f5f5f5"/>
 <rect x="968" y="168" width="176" height="72" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
 <rect x="976" y="176" width="28" height="12" rx="2" fill="none" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
 <text x="990" y="185" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">RUN</text>
-<text x="1056" y="211" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">LaunchBuilder</text>
-<text x="1056" y="227" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">launch::run</text>
+<text x="1056" y="211" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Mount sequence</text>
+<text x="1056" y="227" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ordered steps</text>
 </g>
-<g data-node="Session mounts">
+<g data-node="Host session">
 <rect x="968" y="40" width="176" height="64" rx="6" fill="#f5f5f5"/>
 <rect x="968" y="40" width="176" height="64" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
 <rect x="976" y="48" width="32" height="12" rx="2" fill="none" stroke="rgba(45,49,66,0.22)" stroke-width="0.8"/>
 <text x="992" y="57" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">HOST</text>
-<text x="1056" y="79" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Session mounts</text>
+<text x="1056" y="79" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Host session</text>
 <text x="1056" y="95" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">runtime · SSH · GPU · DNS</text>
 </g>
 <g data-node="config.yaml">

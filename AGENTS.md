@@ -22,9 +22,11 @@ cargo test
   - `profile/`: user-facing profile YAML (`$XDG_CONFIG_HOME/sable/profile.d/*.yaml`). Deserialization and normalization only.
   - `launch_plan.rs`: turns a profile into a `LaunchPlan`, or reloads it on reopen.
   - `config.rs`: owns the on-disk `config.yaml` format, kept separate from profile types.
-  - `run.rs`: builds the `bwrap` command from the plan and the current session.
+  - `mount_sequence.rs`: probes the host session and assembles the plan and session into ordered Bubblewrap steps, without touching the host. Mount-order rules and their unit tests live here.
+  - `run.rs`: applies the steps to the `bwrap` command, runs it and fires the launch hooks.
 - `src/utils/`: mounts discovery, Bubblewrap argument builder and session discovery.
-- `src/store.rs`, `src/changes.rs`, `src/command/{diff,merge}.rs`: the sandbox store and change handling.
+- `src/store.rs`: the sandbox store. The only module that knows the sandbox directory layout (`upper/`, `work/`, `.lock`, `.created`, `config.yaml`), shared with the Bash version.
+- `src/changes.rs`, `src/command/{diff,merge}.rs`: change handling.
 - `tests/commands.rs`: integration tests driving the real binary.
 - `README.md` and `docs/launch.md`: user and design docs.
 

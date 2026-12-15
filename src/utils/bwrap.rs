@@ -13,7 +13,7 @@ use std::{
 
 use super::stop_signals::StopSignals;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bind {
     ReadWrite,
     ReadOnly,
@@ -53,10 +53,6 @@ impl Bwrap {
 
     pub fn set_env(&mut self, key: &str, value: impl AsRef<OsStr>) {
         self.command.arg("--setenv").arg(key).arg(value);
-    }
-
-    pub fn bind(&mut self, kind: Bind, path: &Path) {
-        self.bind_to(kind, path, path);
     }
 
     pub fn bind_to(&mut self, kind: Bind, src: &Path, dst: &Path) {
@@ -168,7 +164,8 @@ mod tests {
             Path::new("/work"),
             Path::new("/data"),
         );
-        bwrap.bind(Bind::ReadOnly, Path::new("/data/shared"));
+        let shared = Path::new("/data/shared");
+        bwrap.bind_to(Bind::ReadOnly, shared, shared);
 
         let args = bwrap.command.get_args().skip(start).collect::<Vec<_>>();
         assert_eq!(
@@ -191,7 +188,7 @@ mod tests {
     #[ignore = "requires unprivileged Bubblewrap"]
     fn passes_open_file_to_bwrap_after_source_is_removed() -> Result<()> {
         let mut bwrap = Bwrap::new();
-        bwrap.bind(Bind::ReadOnly, Path::new("/"));
+        bwrap.bind_to(Bind::ReadOnly, Path::new("/"), Path::new("/"));
         bwrap.tmpfs(Path::new("/tmp"), None);
 
         let source = tempfile::NamedTempFile::new_in("/tmp")?;

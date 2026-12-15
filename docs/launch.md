@@ -2,7 +2,7 @@
 
 `sbl demo bash` and `sbl launch demo bash` take the same path through the [CLI](../src/cli/types.rs) and [command dispatcher](../src/command/mod.rs). The name `demo` identifies persistent state. Each invocation starts a **new Bubblewrap process**.
 
-Two functions divide the work. [`LaunchPlan::prepare_sandbox`](../src/command/launch/launch_plan.rs) returns a locked `Sandbox` and a plan describing what to mount. [`launch::run`](../src/command/launch/run.rs) combines the plan with the current session, builds the `bwrap` command and waits for it to exit.
+Two functions divide the work. [`LaunchPlan::prepare_sandbox`](../src/command/launch/launch_plan.rs) returns a locked `Sandbox` and a plan describing what to mount. [`launch::run`](../src/command/launch/run.rs) combines the plan with the current session through the [mount sequence](../src/command/launch/mount_sequence.rs), builds the `bwrap` command and waits for it to exit.
 
 ## 1. Create or reopen
 
@@ -60,25 +60,19 @@ The [config serializer](../src/command/launch/config.rs) writes its own YAML for
 
 ## 3. Build and execute the Bubblewrap command
 
-[`LaunchBuilder`](../src/command/launch/run.rs) owns the locked sandbox and translates layouts into operations. [`Bwrap`](../src/utils/bwrap.rs) appends arguments in call order. It keeps files used by `--file` open until the child inherits their file descriptors (FDs).
+[`HostSession::probe`](../src/command/launch/mount_sequence.rs) first reads everything the launch needs from the current session: runtime sockets, SSH drop-ins, GPU and DNS directories and the working directory. [`mount_sequence::assemble`](../src/command/launch/mount_sequence.rs) then turns the plan and that session into an ordered list of steps without touching the host, so unit tests check the whole order. [`launch::run`](../src/command/launch/run.rs) applies each step to [`Bwrap`](../src/utils/bwrap.rs), which appends arguments in call order. Applying a step is the only point that prepares overlay layers or opens files. `Bwrap` keeps files used by `--file` open until the child inherits their file descriptors (FDs).
 
 ```mermaid
 sequenceDiagram
     participant Run as launch::run
-    participant Builder as LaunchBuilder
+    participant Seq as mount_sequence
     participant Cmd as Bwrap
     participant Child as bwrap process
-    Run->>Builder: Sandbox and env
-    Builder->>Cmd: Set env and base mounts
-    Run->>Cmd: Bind /sys if visible
-    Run->>Builder: Automatic mounts
-    Builder->>Cmd: Map paths under root
-    Run->>Builder: Session mounts
-    Builder->>Cmd: Runtime and SSH entries
-    Run->>Cmd: Optional GPU and DNS mounts
-    Run->>Builder: Explicit mounts
-    Builder->>Cmd: Keep profile order
-    Run->>Cmd: Network and working directory
+    Run->>Seq: Probe the host session
+    Run->>Seq: Assemble plan and session
+    Note over Seq: Env and base mounts<br/>/sys if visible<br/>Automatic mounts under root<br/>Runtime and SSH entries<br/>Optional GPU and DNS mounts<br/>Explicit mounts in profile order<br/>Network and working directory
+    Seq-->>Run: Ordered steps
+    Run->>Cmd: Apply each step, preparing overlay layers
     Run->>Cmd: Run program or shell
     Cmd->>Child: Spawn with argv, FDs and status pipe
     Child-->>Cmd: Status: init PID and PID namespace
