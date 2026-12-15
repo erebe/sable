@@ -8,6 +8,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// Entries of a sandbox directory. The Bash version reads the same names.
+const UPPER: &str = "upper";
+const WORK: &str = "work";
+const LOCK: &str = ".lock";
+const CREATED: &str = ".created";
+const CONFIG: &str = "config.yaml";
+
 pub struct Store {
     pub root: PathBuf,
 }
@@ -75,7 +82,7 @@ impl Store {
         let mut names = Vec::new();
         for entry in self.root.read_dir()? {
             let entry = entry?;
-            if entry.file_type()?.is_dir() && entry.path().join("upper").is_dir() {
+            if entry.file_type()?.is_dir() && entry.path().join(UPPER).is_dir() {
                 names.push(entry.file_name());
             }
         }
@@ -92,7 +99,7 @@ impl Store {
         let path = self.root.join(name);
         check_sandbox(&path)?;
         check_layers(&path, false)?;
-        Ok(path.join("upper"))
+        Ok(path.join(UPPER))
     }
 
     pub fn open(&self, name: &str, mode: Mode) -> Result<Sandbox> {
@@ -130,7 +137,7 @@ impl Store {
             .create(true)
             .truncate(false)
             .custom_flags(OFlags::NOFOLLOW.bits() as i32)
-            .open(path.join(".lock"))?;
+            .open(path.join(LOCK))?;
         match lock.try_lock() {
             Ok(()) => (),
             Err(TryLockError::WouldBlock) if lock_policy == Lock::IgnoreBusy => {
@@ -142,7 +149,7 @@ impl Store {
             }
         }
         if create {
-            File::create_new(path.join(".created"))?;
+            File::create_new(path.join(CREATED))?;
         }
         check_layers(&path, create)?;
         Ok(Sandbox { path, _lock: lock })
@@ -160,7 +167,7 @@ fn check_sandbox(path: &Path) -> Result<()> {
 }
 
 fn check_layers(path: &Path, create: bool) -> Result<()> {
-    for sub in ["upper", "work"] {
+    for sub in [UPPER, WORK] {
         let dir = path.join(sub);
         if create && !dir.try_exists()? {
             fs::create_dir(&dir)?;
@@ -176,10 +183,16 @@ fn check_layers(path: &Path, create: bool) -> Result<()> {
 
 impl Sandbox {
     pub fn upper(&self) -> PathBuf {
-        self.path.join("upper")
+        self.path.join(UPPER)
     }
-    pub fn work(&self) -> PathBuf {
-        self.path.join("work")
+
+    fn work(&self) -> PathBuf {
+        self.path.join(WORK)
+    }
+
+    /// The saved launch plan. Its format belongs to the launch command.
+    pub fn config_file(&self) -> PathBuf {
+        self.path.join(CONFIG)
     }
 
     pub fn prepare_layers(&self, path: &Path) -> Result<(PathBuf, PathBuf)> {

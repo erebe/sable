@@ -15,8 +15,6 @@ use std::{
     path::PathBuf,
 };
 
-const FILE_NAME: &str = "config.yaml";
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConfigFile {
@@ -202,7 +200,7 @@ impl From<Entry> for mounts::Entry {
 }
 
 pub(super) fn load(sandbox: &Sandbox) -> Result<LaunchPlan> {
-    let path = sandbox.path.join(FILE_NAME);
+    let path = sandbox.config_file();
     let file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
     ensure!(
         file.metadata()?.is_file(),
@@ -217,7 +215,7 @@ pub(super) fn load(sandbox: &Sandbox) -> Result<LaunchPlan> {
 /// Hooks saved for the sandbox. A sandbox whose creation stopped before saving its
 /// config has none.
 pub(super) fn load_hooks(sandbox: &Sandbox) -> Result<Hooks> {
-    if !sandbox.path.join(FILE_NAME).try_exists()? {
+    if !sandbox.config_file().try_exists()? {
         return Ok(Hooks::default());
     }
     Ok(load(sandbox)?.hooks)
@@ -229,7 +227,7 @@ pub(super) fn save(sandbox: &Sandbox, plan: &LaunchPlan) -> Result<()> {
     let yaml = serde_saphyr::to_string(&ConfigFile::from(plan))?;
     file.write_all(yaml.as_bytes())?;
     file.as_file().sync_all()?;
-    file.persist_noclobber(sandbox.path.join(FILE_NAME))?;
+    file.persist_noclobber(sandbox.config_file())?;
     Ok(())
 }
 
