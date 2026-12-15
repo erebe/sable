@@ -1897,14 +1897,33 @@ fn layout_add_appends_checked_mounts_to_the_saved_config() {
         f.err(&["layout", "add", "other", "tmpfs", "/a"])
             .contains("no sandbox directory")
     );
-    let lock = fs::File::create(f.store.join("demo/.lock")).unwrap();
-    lock.lock().unwrap();
-    assert!(
-        f.err(&["layout", "add", "demo", "tmpfs", "/a"])
-            .contains("busy")
-    );
-    drop(lock);
     assert_eq!(fs::read_to_string(&config).unwrap(), saved);
+}
+
+#[test]
+fn layout_edits_need_the_config_lock_but_not_the_runtime_lock() -> std::io::Result<()> {
+    let f = Fixture::new();
+    populate_saved_extra(&f, "");
+    let add = ["layout", "add", "demo", "tmpfs", "/scratch"];
+    let remove = ["layout", "rm", "demo", "1"];
+    let runtime = fs::File::create(f.store.join("demo/.lock"))?;
+    runtime.lock()?;
+    f.ok(&add);
+    assert_eq!(f.ok(&["layout", "list", "demo"]), "1  tmpfs  /scratch\n");
+    f.ok(&remove);
+    assert_eq!(f.ok(&["layout", "list", "demo"]), "");
+    drop(runtime);
+
+    f.ok(&add);
+    let edit = fs::File::open(f.store.join("demo"))?;
+    edit.lock()?;
+    for args in [&add[..], &remove, &["rm", "demo"]] {
+        assert!(f.err(args).contains("busy"), "{args:?}");
+    }
+    assert_eq!(f.ok(&["layout", "list", "demo"]), "1  tmpfs  /scratch\n");
+    drop(edit);
+    f.ok(&["rm", "demo"]);
+    Ok(())
 }
 
 #[test]
@@ -1923,10 +1942,6 @@ fn layout_remove_drops_one_mount_even_when_its_source_is_gone() {
         f.err(&["layout", "rm", "demo", "4"])
             .contains("no mount at position 4")
     );
-    let lock = fs::File::create(f.store.join("demo/.lock")).unwrap();
-    lock.lock().unwrap();
-    assert!(f.err(&["layout", "rm", "demo", "2"]).contains("busy"));
-    drop(lock);
     assert_eq!(f.ok(&["layout", "list", "demo"]).lines().count(), 3);
 
     // /gone is third in the config but second in the listing.
@@ -1985,16 +2000,44 @@ fn layout_changes_apply_from_the_next_launch() {
     let profile = f.dir.path().join("default.yaml");
     fs::write(&profile, "match_name: '.*'").unwrap();
     f.ok(&["demo", "-p", profile.to_str().unwrap(), "true"]);
-    f.err(&["demo", "cat", "/from-host/note"]);
+    // Pause after the mount namespace is ready, then inspect it after the edit.
+    let edit_while_running = |args: &[&str]| {
+        let mut child = f
+            .command()
+            .args([
+                "demo",
+                "sh",
+                "-c",
+                "echo ready; read line; test ! -f /from-host/note || cat /from-host/note",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready, "ready\n");
+        f.ok(args);
+        writeln!(child.stdin.take().unwrap(), "done").unwrap();
+        success(child.wait_with_output().unwrap())
+    };
     let host = f.host.to_str().unwrap();
-    f.ok(&["layout", "add", "demo", "ro-bind", host, "/from-host"]);
+    assert_eq!(
+        edit_while_running(&["layout", "add", "demo", "ro-bind", host, "/from-host"]),
+        ""
+    );
     assert_eq!(f.ok(&["demo", "cat", "/from-host/note"]), "from host");
     f.err(&["demo", "sh", "-c", "echo changed > /from-host/note"]);
     assert_eq!(
         fs::read_to_string(f.host.join("note")).unwrap(),
         "from host"
     );
-    f.ok(&["layout", "rm", "demo", "1"]);
+    assert_eq!(
+        edit_while_running(&["layout", "rm", "demo", "1"]),
+        "from host"
+    );
     f.err(&["demo", "cat", "/from-host/note"]);
     f.ok(&["rm", "demo"]);
 }

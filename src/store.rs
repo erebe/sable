@@ -129,6 +129,15 @@ impl Store {
         Ok(path)
     }
 
+    /// Hold only the config lock across a layout read-modify-write. A running
+    /// sandbox uses its in-memory plan and need not release its runtime lock.
+    pub fn open_for_layout(&self, name: &str) -> Result<Sandbox> {
+        let path = self.inspect(name)?;
+        let lock = lock_config(&path)?;
+        check_layers(&path, false)?;
+        Ok(Sandbox { path, _lock: lock })
+    }
+
     pub fn open(&self, name: &str, mode: Mode) -> Result<Sandbox> {
         self.open_with(name, mode, Lock::Required)
     }
@@ -181,6 +190,34 @@ impl Store {
         check_layers(&path, create)?;
         Ok(Sandbox { path, _lock: lock })
     }
+}
+
+/// Lock the directory, not config.yaml: an atomic replacement changes the file's inode.
+fn lock_config(path: &Path) -> Result<File> {
+    let dir = File::options()
+        .read(true)
+        .custom_flags((OFlags::DIRECTORY | OFlags::NOFOLLOW).bits() as i32)
+        .open(path)
+        .with_context(|| format!("opening sandbox directory {}", path.display()))?;
+    match dir.try_lock() {
+        Ok(()) => (),
+        Err(TryLockError::WouldBlock) => bail!("sandbox config at {} is busy", path.display()),
+        Err(TryLockError::Error(error)) => {
+            return Err(error)
+                .with_context(|| format!("locking sandbox config at {}", path.display()));
+        }
+    }
+    // Deletion may have finished between open and try_lock, releasing the old
+    // directory's lock. Never edit a new sandbox that reused the same name.
+    let meta = dir
+        .metadata()
+        .context("checking locked sandbox directory")?;
+    ensure!(
+        meta.nlink() != 0,
+        "sandbox at {} was removed",
+        path.display()
+    );
+    Ok(dir)
 }
 
 fn check_sandbox(path: &Path) -> Result<()> {
@@ -287,6 +324,7 @@ impl Sandbox {
             }
             Ok(())
         }
+        let _config_lock = lock_config(&self.path)?;
         unlock_dirs(&self.path)?;
         fs::remove_dir_all(&self.path)?;
         Ok(())
@@ -408,6 +446,19 @@ mod tests {
         assert!(upper.is_dir() && work.is_dir());
         std::os::unix::fs::symlink(temp.path(), sandbox.upper().join("link"))?;
         assert!(sandbox.prepare_layers(Path::new("/link/child")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn config_edits_exclude_other_edits_and_deletion_but_not_the_runtime_lock() -> Result<()> {
+        let (_temp, store) = temp_store()?;
+        let sandbox = store.open("demo", Mode::Create)?;
+        let edit = store.open_for_layout("demo")?;
+        assert!(store.open_for_layout("demo").is_err());
+        assert!(sandbox.remove().is_err());
+        assert!(store.contains("demo")?);
+        drop(edit);
+        sandbox.remove()?;
         Ok(())
     }
 

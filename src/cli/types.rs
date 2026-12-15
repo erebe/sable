@@ -150,6 +150,7 @@ pub enum LayoutCommand {
     },
     /// Append a mount, applied after the existing ones
     ///
+    /// Works while the sandbox runs. The new mount applies on the next launch.
     /// Sable checks the source as on launch. It refuses a source that contains or lies in
     /// the sandbox store, and a mount that would share overlay layers with an automatic
     /// overlay.
@@ -171,6 +172,7 @@ pub enum LayoutCommand {
     },
     /// Remove the mount at a position shown by 'layout list'
     ///
+    /// Works while the sandbox runs. The change applies on the next launch.
     /// The other mounts keep their saved order, and the next list renumbers them. Removing
     /// an overlay keeps its saved changes, and automatic mounts left out for the removed
     /// mount stay out.

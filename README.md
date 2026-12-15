@@ -266,7 +266,7 @@ sbl layout add demo file "$HOME/template.txt" /scratch/notes.txt
 sbl layout rm demo 2
 ```
 
-Changes only rewrite `config.yaml`, so they apply from the next launch. A running sandbox holds its lock, so `add` and `remove` report it as busy. The automatic mounts discovered at creation stay as saved. Sable checks the new mount as it would on launch, and also refuses:
+You can `add` or `remove` mounts while the sandbox runs. The saved list changes immediately, but the running sandbox keeps its mounts until it exits. The next launch uses the new layout. If another edit or sandbox deletion holds the config lock, the command reports the config as busy. The automatic mounts discovered at creation stay as saved. Sable checks the new mount as it would on launch, and also refuses:
 
 - a source that contains or lies inside the sandbox store, which would let the sandbox read or edit its own config.
 - a mount that an automatic overlay already shares overlay layers with. At creation, Sable splits the automatic overlays around an explicit mount that covers an overlay source, such as an `overlay` mounted at its own path. With the default `overlay` policy, such a path already has the same copy-on-write behavior. Otherwise, put the mount in a profile for a new sandbox.

@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     cli::{LayoutCommand, MountType},
-    store::{Mode, Store},
+    store::Store,
     utils::mounts::{Entry, EntryKind, Layout},
 };
 
@@ -54,7 +54,7 @@ fn by_destination(layout: &Layout) -> impl Iterator<Item = usize> {
 }
 
 fn add(store: &Store, name: &str, mount: Mount) -> Result<()> {
-    let sandbox = store.open(name, Mode::Modify)?;
+    let sandbox = store.open_for_layout(name)?;
     let mut plan = config::load(&sandbox)?;
     let first_added = plan.extra.entries.len();
     extra::append(&mut plan.extra, mount, &[])?;
@@ -67,7 +67,7 @@ fn add(store: &Store, name: &str, mount: Mount) -> Result<()> {
 }
 
 fn remove(store: &Store, name: &str, position: usize) -> Result<()> {
-    let sandbox = store.open(name, Mode::Modify)?;
+    let sandbox = store.open_for_layout(name)?;
     let mut plan = config::load(&sandbox)?;
     let Some(index) = position
         .checked_sub(1)

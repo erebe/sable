@@ -253,8 +253,8 @@ pub(super) fn save(sandbox: &Sandbox, plan: &LaunchPlan) -> Result<()> {
     Ok(())
 }
 
-/// Replace the config of a sandbox whose lock the caller holds. The rename is atomic,
-/// so a reader without the lock sees the previous or the new config, never a mix.
+/// Replace the config under the config lock. The atomic rename lets a concurrent
+/// launch or listing read either complete version without taking that lock.
 pub(super) fn replace(sandbox: &Sandbox, plan: &LaunchPlan) -> Result<()> {
     write_complete(sandbox, plan)?.persist(sandbox.config_file())?;
     Ok(())
