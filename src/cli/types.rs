@@ -33,6 +33,7 @@ const DEFAULT_SANDBOX_ROOT: &str = "/workspaces";
   sbl launch -d demo my-server
   sbl logs demo -f
   sbl stop demo
+  sbl layout add demo ro-bind \"$HOME/data\" /data
   sbl layout list demo
   sbl diff demo -f \"$HOME/progs\"
   sbl merge demo -f \"$HOME/progs\"
@@ -73,7 +74,9 @@ pub enum Command {
     /// List named sandboxes
     #[command(visible_alias = "ls")]
     List,
-    /// Show the explicit mounts of an existing sandbox
+    /// Show or change the explicit mounts of an existing sandbox
+    ///
+    /// Changes apply from the next launch. A running sandbox is busy and cannot be changed.
     #[command(subcommand)]
     Layout(LayoutCommand),
     /// Show additions (A), modifications (M), deletions (D) and replacements (R)
@@ -131,7 +134,7 @@ source the file from ~/.bashrc, or add: source <(sbl completion bash --print)"
     },
 }
 
-/// Inspect the explicit mounts saved in a sandbox's config.
+/// Inspect or change the explicit mounts saved in a sandbox's config.
 #[derive(Debug, Subcommand)]
 pub enum LayoutCommand {
     /// Print the explicit mounts in the order they are applied
@@ -143,15 +146,41 @@ pub enum LayoutCommand {
         #[arg(value_parser = name)]
         name: String,
     },
+    /// Append a mount, applied after the existing ones
+    ///
+    /// Sable checks the source as on launch. It refuses a source that contains or lies in
+    /// the sandbox store, and a mount that would share overlay layers with an automatic
+    /// overlay.
+    #[command(after_help = "Examples:
+  sbl layout add demo tmpfs /scratch
+  sbl layout add demo overlay \"$HOME/src/app\" \"$HOME/work/app\"
+  sbl layout add demo file \"$HOME/template.txt\" /scratch/notes.txt")]
+    Add {
+        #[arg(value_parser = name)]
+        name: String,
+        #[arg(value_enum)]
+        r#type: MountType,
+        /// Absolute host source, or the sandbox destination of a tmpfs
+        #[arg(value_parser = PathBufValueParser::new().try_map(absolute_path))]
+        path: PathBuf,
+        /// Absolute sandbox destination (defaults to the source path)
+        #[arg(value_parser = PathBufValueParser::new().try_map(absolute_path))]
+        dst: Option<PathBuf>,
+    },
 }
 
 /// The type of an explicit mount, named as in a profile's `layout.extra`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum MountType {
+    /// An empty writable directory, discarded on exit
     Tmpfs,
+    /// A copy-on-write view of a host directory, saved in the sandbox
     Overlay,
+    /// A writable host path: writes affect the host immediately
     Bind,
+    /// A read-only host file or directory
     RoBind,
+    /// A copy of a regular host file, made on each launch
     File,
 }
 

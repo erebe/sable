@@ -88,6 +88,7 @@ _sbl() {
             # Name the layout command after its action, for example layout-list for 'layout ls'.
             case $word in
                 list | ls) cmd=layout-list ;;
+                add) cmd=layout-$word ;;
             esac
             continue
         fi
@@ -142,7 +143,17 @@ _sbl() {
             fi
             ;;
         layout)
-            _sbl_add <<<$'list\nls'
+            _sbl_add <<<$'list\nls\nadd'
+            ;;
+        layout-add)
+            case $pos in
+                0) _sbl_add < <(_sbl_sandboxes) ;;
+                1) _sbl_add <<<$'tmpfs\noverlay\nbind\nro-bind\nfile' ;;
+                2 | 3)
+                    compopt -o filenames
+                    mapfile -t COMPREPLY < <(compgen -f -- "$cur")
+                    ;;
+            esac
             ;;
         layout-list | diff | merge | remove | rm | delete | stop | logs)
             ((pos == 0)) && _sbl_add < <(_sbl_sandboxes)

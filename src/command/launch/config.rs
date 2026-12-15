@@ -14,6 +14,7 @@ use std::{
     io::{BufReader, Write},
     path::{Path, PathBuf},
 };
+use tempfile::NamedTempFile;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -248,12 +249,23 @@ pub(super) fn load_hooks(sandbox: &Sandbox) -> Result<Hooks> {
 
 pub(super) fn save(sandbox: &Sandbox, plan: &LaunchPlan) -> Result<()> {
     // Publish the complete config under the sandbox lock, never replace an existing one.
-    let mut file = tempfile::NamedTempFile::new_in(sandbox.path())?;
+    write_complete(sandbox, plan)?.persist_noclobber(sandbox.config_file())?;
+    Ok(())
+}
+
+/// Replace the config of a sandbox whose lock the caller holds. The rename is atomic,
+/// so a reader without the lock sees the previous or the new config, never a mix.
+pub(super) fn replace(sandbox: &Sandbox, plan: &LaunchPlan) -> Result<()> {
+    write_complete(sandbox, plan)?.persist(sandbox.config_file())?;
+    Ok(())
+}
+
+fn write_complete(sandbox: &Sandbox, plan: &LaunchPlan) -> Result<NamedTempFile> {
+    let mut file = NamedTempFile::new_in(sandbox.path())?;
     let yaml = serde_saphyr::to_string(&ConfigFile::from(plan))?;
     file.write_all(yaml.as_bytes())?;
     file.as_file().sync_all()?;
-    file.persist_noclobber(sandbox.config_file())?;
-    Ok(())
+    Ok(file)
 }
 
 #[cfg(test)]

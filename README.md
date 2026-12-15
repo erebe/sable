@@ -43,6 +43,7 @@ Use `sbl NAME` or `sbl launch NAME` to open a shell in a new or saved sandbox. W
 | `sbl logs NAME [-f] [-n COUNT]` | Show the output of a sandbox started with `-d`. `-f` keeps following it, `-n` limits it to the last lines. |
 | `sbl list` or `sbl ls` | List named sandboxes in the current store. |
 | `sbl layout list NAME` | Show the explicit mounts saved for a sandbox. See [Change the mounts of a sandbox](#change-the-mounts-of-a-sandbox). |
+| `sbl layout add NAME TYPE PATH [DST]` | Append an explicit mount to an existing sandbox, applied from its next launch. |
 | `sbl diff NAME [-f PATH]` | List added (A), modified (M), deleted (D) and replaced (R) paths under an absolute path (default `/`). A running sandbox can change during inspection. |
 | `sbl merge NAME [-f PATH] [-F] [-y] [--unsafe-ignore-lock]` | Apply changes under an absolute path (default `/`). `-F` or `--force` overrides timestamp conflicts. `-y` skips the prompt and is required without a terminal. `--unsafe-ignore-lock` merges even when the sandbox is busy (see [Merge behavior](#merge-behavior)). |
 | `sbl completion bash` or `sbl completion fish` | Install Tab completion for the shell. See [Shell completion](#shell-completion). |
@@ -233,7 +234,7 @@ sbl diff demo -f /home/erebe/toto
 
 ### Reopen a sandbox
 
-The first launch saves the discovered filesystem layout and the resolved profile in `$SANDBOX_ROOT/NAME/config.yaml`. This includes the mount order, XDG paths, picker selections and their destinations. Later launches reuse those mounts and overlay changes even if the original profile changes or disappears. Passing `-p` again prints a notice and leaves the saved layout unchanged. Use a new name for a different layout.
+The first launch saves the discovered filesystem layout and the resolved profile in `$SANDBOX_ROOT/NAME/config.yaml`. This includes the mount order, XDG paths, picker selections and their destinations. Later launches reuse those mounts and overlay changes even if the original profile changes or disappears. Passing `-p` again prints a notice and leaves the saved layout unchanged. To change the explicit mounts, use [`sbl layout`](#change-the-mounts-of-a-sandbox). Use a new name for a different automatic layout.
 
 Each launch starts a new process. Temporary filesystems start empty. The launcher refreshes desktop sockets, GPU access, DNS and OpenSSH configuration for the current session. If a mount hides your working directory, Bubblewrap chooses a fallback directory. A missing required source or unreadable layout stops the launch.
 
@@ -249,6 +250,19 @@ $ sbl layout list demo
 2	overlay	/home/erebe/current/toto	/home/erebe/toto
 3	ro-bind	/home/erebe/.config	/home/erebe/.config
 ```
+
+`sbl layout add NAME TYPE PATH [DST]` appends a mount after the existing ones, like a new last entry of `layout.extra`. `TYPE` is one of the `layout.extra` types: `tmpfs`, `overlay`, `bind`, `ro-bind` or `file`. `PATH` is the host source, or the sandbox destination for `tmpfs`, and `DST` defaults to the source path. Both must be absolute paths without `..`. The `user` picker and `xdg` lists are only available in profiles.
+
+```sh
+sbl layout add demo tmpfs /scratch
+sbl layout add demo ro-bind "$HOME/data" /data
+sbl layout add demo file "$HOME/template.txt" /scratch/notes.txt
+```
+
+Changes only rewrite `config.yaml`, so they apply from the next launch. A running sandbox holds its lock, so `add` reports it as busy. The automatic mounts discovered at creation stay as saved. Sable checks the new mount as it would on launch, and also refuses:
+
+- a source that contains or lies inside the sandbox store, which would let the sandbox read or edit its own config.
+- a mount that an automatic overlay already shares overlay layers with. At creation, Sable splits the automatic overlays around an explicit mount that covers an overlay source, such as an `overlay` mounted at its own path. With the default `overlay` policy, such a path already has the same copy-on-write behavior. Otherwise, put the mount in a profile for a new sandbox.
 
 ### Pick directories on first launch
 

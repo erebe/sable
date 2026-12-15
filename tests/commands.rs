@@ -1842,6 +1842,106 @@ fn layout_list_prints_the_saved_explicit_mounts_even_while_busy() {
 }
 
 #[test]
+fn layout_add_appends_checked_mounts_to_the_saved_config() {
+    let f = Fixture::new();
+    let config = populate_saved_extra(&f, "{path: /scratch, kind: {Tmpfs: {mode: null}}}");
+    fs::write(f.host.join("note"), "host").unwrap();
+    let host = f.host.to_str().unwrap();
+    let note = format!("{host}/note");
+    f.ok(&["layout", "add", "demo", "ro-bind", host, "/from-host"]);
+    f.ok(&["layout", "add", "demo", "file", &note, "/scratch/note"]);
+    f.ok(&["layout", "add", "demo", "overlay", host]);
+    f.ok(&["layout", "add", "demo", "tmpfs", "/private"]);
+    assert_eq!(
+        f.ok(&["layout", "list", "demo"]),
+        format!(
+            "1\ttmpfs\t/scratch\n2\tro-bind\t/from-host\t{host}\n3\tfile\t/scratch/note\t{note}\n\
+             4\toverlay\t{host}\t{host}\n5\ttmpfs\t/private\n"
+        )
+    );
+
+    let saved = fs::read_to_string(&config).unwrap();
+    let missing = format!("{host}/missing");
+    let store = f.store.to_str().unwrap();
+    let around_store = f.dir.path().to_str().unwrap();
+    for (args, error) in [
+        (&["tmpfs", "/a", "/b"][..], "only its destination"),
+        (&["bind", "relative"], "expected an absolute path"),
+        (&["bind", "/a/../b"], "expected an absolute path"),
+        (&["tmpfs", "/a", "b"], "expected an absolute path"),
+        (&["mount", host], "invalid value 'mount'"),
+        (&["bind", &missing], "opening profile source"),
+        (&["overlay", &note], "overlay source must be a directory"),
+        (&["file", host], "file source must be a regular file"),
+        (&["ro-bind", store], "would expose the sandbox store"),
+        (
+            &["bind", around_store, "/mnt"],
+            "would expose the sandbox store",
+        ),
+    ] {
+        let err = f.err(&[&["layout", "add", "demo"][..], args].concat());
+        assert!(err.contains(error), "{args:?}: {err}");
+    }
+    assert!(
+        f.err(&["layout", "add", "other", "tmpfs", "/a"])
+            .contains("no sandbox directory")
+    );
+    let lock = fs::File::create(f.store.join("demo/.lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(
+        f.err(&["layout", "add", "demo", "tmpfs", "/a"])
+            .contains("busy")
+    );
+    drop(lock);
+    assert_eq!(fs::read_to_string(&config).unwrap(), saved);
+}
+
+#[test]
+fn layout_add_refuses_a_mount_an_automatic_overlay_shares_layers_with() {
+    let f = Fixture::new();
+    f.populate();
+    let host = f.host.to_str().unwrap();
+    let config = f.store.join("demo/config.yaml");
+    let saved = format!(
+        "mounts: {{entries: [{{path: {host}, kind: {{Directory: {{overlayable: true}}}}}}], \
+         excluded_roots: []}}\nprofile: {{entries: [], excluded_roots: []}}\n\
+         no_net: false\nno_dbus: false\nenv: {{}}\n"
+    );
+    fs::write(&config, &saved).unwrap();
+    fs::create_dir(f.host.join("app")).unwrap();
+    let app = format!("{host}/app");
+    let err = f.err(&["layout", "add", "demo", "overlay", &app]);
+    assert!(err.contains("share overlay layers"), "{err}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), saved);
+    f.ok(&["layout", "add", "demo", "overlay", &app, "/work/app"]);
+    // Covering the source of that overlay in the sandbox now needs a split too.
+    let err = f.err(&["layout", "add", "demo", "ro-bind", &app]);
+    assert!(err.contains("share overlay layers"), "{err}");
+    f.ok(&["layout", "add", "demo", "ro-bind", host, "/mnt"]);
+    assert_eq!(f.ok(&["layout", "list", "demo"]).lines().count(), 2);
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn layout_add_applies_from_the_next_launch() {
+    let f = Fixture::new();
+    fs::write(f.host.join("note"), "from host").unwrap();
+    let profile = f.dir.path().join("default.yaml");
+    fs::write(&profile, "match_name: '.*'").unwrap();
+    f.ok(&["demo", "-p", profile.to_str().unwrap(), "true"]);
+    f.err(&["demo", "cat", "/from-host/note"]);
+    let host = f.host.to_str().unwrap();
+    f.ok(&["layout", "add", "demo", "ro-bind", host, "/from-host"]);
+    assert_eq!(f.ok(&["demo", "cat", "/from-host/note"]), "from host");
+    f.err(&["demo", "sh", "-c", "echo changed > /from-host/note"]);
+    assert_eq!(
+        fs::read_to_string(f.host.join("note")).unwrap(),
+        "from host"
+    );
+    f.ok(&["rm", "demo"]);
+}
+
+#[test]
 fn detach_hands_the_saved_sandbox_to_a_user_service() {
     let f = Fixture::new();
     populate_saved(&f, None);

@@ -32,7 +32,7 @@ pub(super) fn saved_hooks(sandbox: &Sandbox) -> Result<Hooks> {
     config::load_hooks(sandbox)
 }
 
-/// Inspect the explicit mounts saved in a sandbox's config.
+/// Inspect or change the explicit mounts saved in a sandbox's config.
 pub(super) fn layout(store: &Store, command: LayoutCommand) -> Result<()> {
     saved_layout::run(store, command)
 }

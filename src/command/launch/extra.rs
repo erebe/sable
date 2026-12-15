@@ -32,7 +32,7 @@ pub(super) fn expand(
     Ok(layout)
 }
 
-fn append(layout: &mut Layout, mount: Mount, xdg_roots: &[PathBuf]) -> Result<()> {
+pub(super) fn append(layout: &mut Layout, mount: Mount, xdg_roots: &[PathBuf]) -> Result<()> {
     let (sources, mode, kind): (_, _, fn(PathBuf) -> EntryKind) = match mount {
         Mount::Tmpfs { dst } => {
             layout.entries.extend(dst.into_iter().map(|path| Entry {
