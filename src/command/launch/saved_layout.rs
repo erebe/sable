@@ -29,6 +29,7 @@ pub(super) fn run(store: &Store, command: LayoutCommand) -> Result<()> {
             path,
             dst,
         } => add(store, &name, mount(r#type, path, dst)?),
+        LayoutCommand::Remove { name, position } => remove(store, &name, position),
     }
 }
 
@@ -50,6 +51,19 @@ fn add(store: &Store, name: &str, mount: Mount) -> Result<()> {
         keep_store_hidden(entry, &store.root)?;
     }
     check_automatic_overlays(&plan)?;
+    config::replace(&sandbox, &plan).context("saving sandbox config")
+}
+
+fn remove(store: &Store, name: &str, position: usize) -> Result<()> {
+    let sandbox = store.open(name, Mode::Modify)?;
+    let mut plan = config::load(&sandbox)?;
+    ensure!(
+        (1..=plan.extra.entries.len()).contains(&position),
+        "sandbox {name} has no mount at position {position} (see 'sbl layout list {name}')"
+    );
+    plan.extra.entries.remove(position - 1);
+    // Leave the remaining sources to the next launch, which rechecks them all: the
+    // mount being removed may be the one whose source no longer exists.
     config::replace(&sandbox, &plan).context("saving sandbox config")
 }
 

@@ -89,6 +89,7 @@ _sbl() {
             case $word in
                 list | ls) cmd=layout-list ;;
                 add) cmd=layout-$word ;;
+                remove | rm | delete) cmd=layout-remove ;;
             esac
             continue
         fi
@@ -143,7 +144,7 @@ _sbl() {
             fi
             ;;
         layout)
-            _sbl_add <<<$'list\nls\nadd'
+            _sbl_add <<<$'list\nls\nadd\nremove\nrm\ndelete'
             ;;
         layout-add)
             case $pos in
@@ -155,7 +156,7 @@ _sbl() {
                     ;;
             esac
             ;;
-        layout-list | diff | merge | remove | rm | delete | stop | logs)
+        layout-list | layout-remove | diff | merge | remove | rm | delete | stop | logs)
             ((pos == 0)) && _sbl_add < <(_sbl_sandboxes)
             ;;
         completion)

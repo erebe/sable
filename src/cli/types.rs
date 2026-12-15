@@ -35,6 +35,7 @@ const DEFAULT_SANDBOX_ROOT: &str = "/workspaces";
   sbl stop demo
   sbl layout add demo ro-bind \"$HOME/data\" /data
   sbl layout list demo
+  sbl layout rm demo 2
   sbl diff demo -f \"$HOME/progs\"
   sbl merge demo -f \"$HOME/progs\"
   sbl rm demo
@@ -166,6 +167,17 @@ pub enum LayoutCommand {
         /// Absolute sandbox destination (defaults to the source path)
         #[arg(value_parser = PathBufValueParser::new().try_map(absolute_path))]
         dst: Option<PathBuf>,
+    },
+    /// Remove the mount at a position shown by 'layout list'
+    ///
+    /// Later mounts move up one position. Removing an overlay keeps its saved changes, and
+    /// automatic mounts left out for the removed mount stay out.
+    #[command(visible_aliases = &["rm", "delete"])]
+    Remove {
+        #[arg(value_parser = name)]
+        name: String,
+        #[arg(value_name = "POSITION")]
+        position: usize,
     },
 }
 

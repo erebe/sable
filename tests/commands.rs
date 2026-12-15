@@ -1897,6 +1897,44 @@ fn layout_add_appends_checked_mounts_to_the_saved_config() {
 }
 
 #[test]
+fn layout_remove_drops_one_mount_even_when_its_source_is_gone() {
+    let f = Fixture::new();
+    let config = populate_saved_extra(
+        &f,
+        "{path: /scratch, kind: {Tmpfs: {mode: null}}},
+         {path: /gone, kind: {Bind: {src: /no/such/source}}},
+         {path: /config, kind: {ReadOnlyBind: {src: /etc}}}",
+    );
+    for position in ["0", "4", "-1", "x"] {
+        f.err(&["layout", "remove", "demo", position]);
+    }
+    assert!(
+        f.err(&["layout", "rm", "demo", "4"])
+            .contains("no mount at position 4")
+    );
+    let lock = fs::File::create(f.store.join("demo/.lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(f.err(&["layout", "rm", "demo", "2"]).contains("busy"));
+    drop(lock);
+    assert_eq!(f.ok(&["layout", "list", "demo"]).lines().count(), 3);
+
+    f.ok(&["layout", "rm", "demo", "2"]);
+    assert_eq!(
+        f.ok(&["layout", "list", "demo"]),
+        "1\ttmpfs\t/scratch\n2\tro-bind\t/config\t/etc\n"
+    );
+    for remove in ["remove", "delete"] {
+        f.ok(&["layout", remove, "demo", "1"]);
+    }
+    assert_eq!(f.ok(&["layout", "list", "demo"]), "");
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("no_net: false")
+    );
+}
+
+#[test]
 fn layout_add_refuses_a_mount_an_automatic_overlay_shares_layers_with() {
     let f = Fixture::new();
     f.populate();
@@ -1923,7 +1961,7 @@ fn layout_add_refuses_a_mount_an_automatic_overlay_shares_layers_with() {
 
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
-fn layout_add_applies_from_the_next_launch() {
+fn layout_changes_apply_from_the_next_launch() {
     let f = Fixture::new();
     fs::write(f.host.join("note"), "from host").unwrap();
     let profile = f.dir.path().join("default.yaml");
@@ -1938,6 +1976,8 @@ fn layout_add_applies_from_the_next_launch() {
         fs::read_to_string(f.host.join("note")).unwrap(),
         "from host"
     );
+    f.ok(&["layout", "rm", "demo", "1"]);
+    f.err(&["demo", "cat", "/from-host/note"]);
     f.ok(&["rm", "demo"]);
 }
 

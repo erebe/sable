@@ -38,6 +38,8 @@ function __sbl_state
                     set cmd layout-list
                 case add
                     set cmd layout-$word
+                case remove rm delete
+                    set cmd layout-remove
             end
             continue
         end
@@ -131,12 +133,13 @@ complete -c sbl -n '__sbl_at 0 -' -a stop -d 'Stop a detached sandbox'
 complete -c sbl -n '__sbl_at 0 -' -a logs -d 'Show the output of a detached sandbox'
 complete -c sbl -n '__sbl_at 0 -' -a completion -d 'Install shell completion'
 complete -c sbl -n '__sbl_at 0 -' -a help -d 'Print help for a subcommand'
-complete -c sbl -n '__sbl_at 0 - launch layout-list layout-add diff merge remove rm delete stop logs' -a '(__sbl_sandboxes)' -d Sandbox
+complete -c sbl -n '__sbl_at 0 - launch layout-list layout-add layout-remove diff merge remove rm delete stop logs' -a '(__sbl_sandboxes)' -d Sandbox
 complete -c sbl -n '__sbl_at 0 help' -a 'launch list layout diff merge remove stop logs completion'
 
 # layout
 complete -c sbl -n '__sbl_at 0 layout' -a 'list ls' -d 'Show the explicit mounts'
 complete -c sbl -n '__sbl_at 0 layout' -a add -d 'Append a mount'
+complete -c sbl -n '__sbl_at 0 layout' -a 'remove rm delete' -d 'Remove a mount'
 complete -c sbl -n '__sbl_at 1 layout-add' -a 'tmpfs overlay bind ro-bind file' -d 'Mount type'
 complete -c sbl -n '__sbl_at 2 layout-add; or __sbl_at 3 layout-add' -F
 
