@@ -30,7 +30,7 @@ pub(super) fn run(store: &Store, command: LayoutCommand) -> Result<()> {
             path,
             dst,
         } => add(store, &name, mount(r#type, path, dst)?),
-        LayoutCommand::Remove { name, position } => remove(store, &name, position),
+        LayoutCommand::Remove { name, dst } => remove(store, &name, &dst),
     }
 }
 
@@ -66,14 +66,20 @@ fn add(store: &Store, name: &str, mount: Mount) -> Result<()> {
     config::replace(&sandbox, &plan).context("saving sandbox config")
 }
 
-fn remove(store: &Store, name: &str, position: usize) -> Result<()> {
+fn remove(store: &Store, name: &str, dst: &Path) -> Result<()> {
     let sandbox = store.open_for_layout(name)?;
     let mut plan = config::load(&sandbox)?;
-    let Some(index) = position
-        .checked_sub(1)
-        .and_then(|rank| by_destination(&plan.extra).nth(rank))
+    // Later mounts cover earlier ones at the same destination.
+    let Some(index) = plan
+        .extra
+        .entries
+        .iter()
+        .rposition(|entry| entry.path == dst)
     else {
-        bail!("sandbox {name} has no mount at position {position} (see 'sbl layout list {name}')");
+        bail!(
+            "sandbox {name} has no explicit mount at {} (see 'sbl layout list {name}')",
+            dst.display()
+        );
     };
     plan.extra.entries.remove(index);
     // Leave the remaining sources to the next launch, which rechecks them all: the

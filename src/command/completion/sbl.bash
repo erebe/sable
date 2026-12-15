@@ -146,17 +146,17 @@ _sbl() {
         layout)
             _sbl_add <<<$'list\nls\nadd\nremove\nrm\ndelete'
             ;;
-        layout-add)
-            case $pos in
-                0) _sbl_add < <(_sbl_sandboxes) ;;
-                1) _sbl_add <<<$'tmpfs\noverlay\nbind\nro-bind\nfile' ;;
-                2 | 3)
+        layout-add | layout-remove)
+            case $cmd:$pos in
+                *:0) _sbl_add < <(_sbl_sandboxes) ;;
+                layout-add:1) _sbl_add <<<$'tmpfs\noverlay\nbind\nro-bind\nfile' ;;
+                layout-add:2 | layout-add:3 | layout-remove:1)
                     compopt -o filenames
                     mapfile -t COMPREPLY < <(compgen -f -- "$cur")
                     ;;
             esac
             ;;
-        layout-list | layout-remove | diff | merge | remove | rm | delete | stop | logs)
+        layout-list | diff | merge | remove | rm | delete | stop | logs)
             ((pos == 0)) && _sbl_add < <(_sbl_sandboxes)
             ;;
         completion)

@@ -1905,7 +1905,7 @@ fn layout_edits_need_the_config_lock_but_not_the_runtime_lock() -> std::io::Resu
     let f = Fixture::new();
     populate_saved_extra(&f, "");
     let add = ["layout", "add", "demo", "tmpfs", "/scratch"];
-    let remove = ["layout", "rm", "demo", "1"];
+    let remove = ["layout", "rm", "demo", "/scratch"];
     let runtime = fs::File::create(f.store.join("demo/.lock"))?;
     runtime.lock()?;
     f.ok(&add);
@@ -1935,17 +1935,23 @@ fn layout_remove_drops_one_mount_even_when_its_source_is_gone() {
          {path: /config, kind: {ReadOnlyBind: {src: /etc}}},
          {path: /gone, kind: {Bind: {src: /no/such/source}}}",
     );
-    for position in ["0", "4", "-1", "x"] {
-        f.err(&["layout", "remove", "demo", position]);
+    let original = fs::read_to_string(&config).unwrap();
+    for invalid in ["2", "gone", "/foo/../gone"] {
+        assert!(
+            f.err(&["layout", "remove", "demo", invalid])
+                .contains("expected an absolute path")
+        );
     }
-    assert!(
-        f.err(&["layout", "rm", "demo", "4"])
-            .contains("no mount at position 4")
-    );
-    assert_eq!(f.ok(&["layout", "list", "demo"]).lines().count(), 3);
+    for missing in ["/etc", "/no/such/source", "/missing"] {
+        let err = f.err(&["layout", "rm", "demo", missing]);
+        assert!(
+            err.contains(&format!("no explicit mount at {missing}")),
+            "{err}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&config).unwrap(), original);
 
-    // /gone is third in the config but second in the listing.
-    f.ok(&["layout", "rm", "demo", "2"]);
+    f.ok(&["layout", "rm", "demo", "/gone"]);
     assert_eq!(
         f.ok(&["layout", "list", "demo"]),
         "1  ro-bind  /config   /etc\n2  tmpfs    /scratch\n"
@@ -1956,14 +1962,29 @@ fn layout_remove_drops_one_mount_even_when_its_source_is_gone() {
         saved.find("/scratch").unwrap() < saved.find("/config").unwrap(),
         "{saved}"
     );
-    for remove in ["remove", "delete"] {
-        f.ok(&["layout", remove, "demo", "1"]);
-    }
+    f.ok(&["layout", "remove", "demo", "/config"]);
+    f.ok(&["layout", "delete", "demo", "/scratch"]);
     assert_eq!(f.ok(&["layout", "list", "demo"]), "");
     assert!(
         fs::read_to_string(&config)
             .unwrap()
             .contains("no_net: false")
+    );
+}
+
+#[test]
+fn layout_remove_only_drops_the_last_mount_at_the_exact_destination() {
+    let f = Fixture::new();
+    populate_saved_extra(
+        &f,
+        "{path: /data, kind: {Bind: {src: /original}}},
+         {path: /data, kind: {Tmpfs: {mode: null}}},
+         {path: /data/sub, kind: {Tmpfs: {mode: null}}}",
+    );
+    f.ok(&["layout", "rm", "demo", "/data"]);
+    assert_eq!(
+        f.ok(&["layout", "list", "demo"]),
+        "1  bind   /data      /original\n2  tmpfs  /data/sub\n"
     );
 }
 
@@ -2035,7 +2056,7 @@ fn layout_changes_apply_from_the_next_launch() {
         "from host"
     );
     assert_eq!(
-        edit_while_running(&["layout", "rm", "demo", "1"]),
+        edit_while_running(&["layout", "rm", "demo", "/from-host"]),
         "from host"
     );
     f.err(&["demo", "cat", "/from-host/note"]);

@@ -44,7 +44,7 @@ Use `sbl NAME` or `sbl launch NAME` to open a shell in a new or saved sandbox. W
 | `sbl list` or `sbl ls` | List named sandboxes in the current store. |
 | `sbl layout list NAME` | Show the explicit mounts saved for a sandbox. See [Change the mounts of a sandbox](#change-the-mounts-of-a-sandbox). |
 | `sbl layout add NAME TYPE PATH [DST]` | Append an explicit mount to an existing sandbox, applied from its next launch. |
-| `sbl layout remove NAME POSITION` or `sbl layout rm NAME POSITION` | Remove the explicit mount at a position shown by `sbl layout list`, from the next launch. |
+| `sbl layout remove NAME DST` or `sbl layout rm NAME DST` | Remove an explicit mount by its sandbox destination, effective on the next launch. |
 | `sbl diff NAME [-f PATH]` | List added (A), modified (M), deleted (D) and replaced (R) paths under an absolute path (default `/`). A running sandbox can change during inspection. |
 | `sbl merge NAME [-f PATH] [-F] [-y] [--unsafe-ignore-lock]` | Apply changes under an absolute path (default `/`). `-F` or `--force` overrides timestamp conflicts. `-y` skips the prompt and is required without a terminal. `--unsafe-ignore-lock` merges even when the sandbox is busy (see [Merge behavior](#merge-behavior)). |
 | `sbl completion bash` or `sbl completion fish` | Install Tab completion for the shell. See [Shell completion](#shell-completion). |
@@ -260,10 +260,10 @@ sbl layout add demo ro-bind "$HOME/data" /data
 sbl layout add demo file "$HOME/template.txt" /scratch/notes.txt
 ```
 
-`sbl layout remove NAME POSITION` (or `rm`, `delete`) removes the mount at that position in `sbl layout list`. The other mounts keep their saved order, and the next listing renumbers them. It does not check the remaining sources, so it also removes a mount whose source has disappeared. The next launch checks them as usual. Removing an `overlay` keeps the changes saved under its source path, and `diff` and `merge` still see them. Automatic mounts that Sable left out for the removed mount at creation stay out, so its destination can become an empty directory.
+`sbl layout remove NAME DST` (or `rm`, `delete`) takes the absolute sandbox destination shown by `sbl layout list`, not the row number or host source. If several mounts share that destination, Sable removes only the last one applied. Mounts below that path and all other entries keep their saved order. It does not check the remaining sources, so it also removes a mount whose source has disappeared. The next launch checks them as usual. Removing an `overlay` keeps the changes saved under its source path, and `diff` and `merge` still see them. Automatic mounts that Sable left out for the removed mount at creation stay out, so its destination can become an empty directory.
 
 ```sh
-sbl layout rm demo 2
+sbl layout rm demo /data
 ```
 
 You can `add` or `remove` mounts while the sandbox runs. The saved list changes immediately, but the running sandbox keeps its mounts until it exits. The next launch uses the new layout. If another edit or sandbox deletion holds the config lock, the command reports the config as busy. The automatic mounts discovered at creation stay as saved. Sable checks the new mount as it would on launch, and also refuses:

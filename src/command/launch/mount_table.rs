@@ -11,7 +11,7 @@ use crate::{
 
 const GAP: &str = "  ";
 
-/// One line of the table: the position `layout remove` accepts, and printable cells.
+/// One line of the table: the row number and printable cells.
 struct Row {
     position: usize,
     mount_type: MountType,

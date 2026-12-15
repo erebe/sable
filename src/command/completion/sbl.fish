@@ -141,7 +141,7 @@ complete -c sbl -n '__sbl_at 0 layout' -a 'list ls' -d 'Show the explicit mounts
 complete -c sbl -n '__sbl_at 0 layout' -a add -d 'Append a mount'
 complete -c sbl -n '__sbl_at 0 layout' -a 'remove rm delete' -d 'Remove a mount'
 complete -c sbl -n '__sbl_at 1 layout-add' -a 'tmpfs overlay bind ro-bind file' -d 'Mount type'
-complete -c sbl -n '__sbl_at 2 layout-add; or __sbl_at 3 layout-add' -F
+complete -c sbl -n '__sbl_at 2 layout-add; or __sbl_at 3 layout-add; or __sbl_at 1 layout-remove' -F
 
 # launch
 complete -c sbl -n '__sbl_cmd - launch' -s p -l profile -r -F -a '(__sbl_profiles)' -d 'Profile name or YAML file'
