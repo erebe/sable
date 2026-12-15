@@ -1828,9 +1828,9 @@ fn layout_list_prints_the_saved_explicit_mounts_even_while_busy() {
     for list in ["list", "ls"] {
         assert_eq!(
             f.ok(&["layout", list, "demo"]),
-            "1  tmpfs    /scratch
-2  overlay  /work/café  /projects/café
-3  ro-bind  /config     /etc
+            "1  ro-bind  /config     /etc
+2  tmpfs    /scratch
+3  overlay  /work/café  /projects/café
 "
         );
     }
@@ -1859,11 +1859,11 @@ fn layout_add_appends_checked_mounts_to_the_saved_config() {
         f.ok(&["layout", "list", "demo"]),
         // The overlay's destination, the temporary host path, is the widest.
         format!(
-            "1  tmpfs    /scratch
-2  ro-bind  {:<width$}  {host}
-3  file     {:<width$}  {note}
-4  overlay  {host}  {host}
-5  tmpfs    /private
+            "1  ro-bind  {:<width$}  {host}
+2  tmpfs    /private
+3  tmpfs    /scratch
+4  file     {:<width$}  {note}
+5  overlay  {host}  {host}
 ",
             "/from-host",
             "/scratch/note",
@@ -1913,8 +1913,8 @@ fn layout_remove_drops_one_mount_even_when_its_source_is_gone() {
     let config = populate_saved_extra(
         &f,
         "{path: /scratch, kind: {Tmpfs: {mode: null}}},
-         {path: /gone, kind: {Bind: {src: /no/such/source}}},
-         {path: /config, kind: {ReadOnlyBind: {src: /etc}}}",
+         {path: /config, kind: {ReadOnlyBind: {src: /etc}}},
+         {path: /gone, kind: {Bind: {src: /no/such/source}}}",
     );
     for position in ["0", "4", "-1", "x"] {
         f.err(&["layout", "remove", "demo", position]);
@@ -1929,10 +1929,17 @@ fn layout_remove_drops_one_mount_even_when_its_source_is_gone() {
     drop(lock);
     assert_eq!(f.ok(&["layout", "list", "demo"]).lines().count(), 3);
 
+    // /gone is third in the config but second in the listing.
     f.ok(&["layout", "rm", "demo", "2"]);
     assert_eq!(
         f.ok(&["layout", "list", "demo"]),
-        "1  tmpfs    /scratch\n2  ro-bind  /config   /etc\n"
+        "1  ro-bind  /config   /etc\n2  tmpfs    /scratch\n"
+    );
+    // The saved mount order is unchanged.
+    let saved = fs::read_to_string(&config).unwrap();
+    assert!(
+        saved.find("/scratch").unwrap() < saved.find("/config").unwrap(),
+        "{saved}"
     );
     for remove in ["remove", "delete"] {
         f.ok(&["layout", remove, "demo", "1"]);

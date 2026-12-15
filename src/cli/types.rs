@@ -138,10 +138,11 @@ source the file from ~/.bashrc, or add: source <(sbl completion bash --print)"
 /// Inspect or change the explicit mounts saved in a sandbox's config.
 #[derive(Debug, Subcommand)]
 pub enum LayoutCommand {
-    /// Print the explicit mounts in the order they are applied
+    /// Print the explicit mounts, sorted and numbered by destination
     ///
     /// Each line holds the position, type, sandbox destination and host source, in aligned
-    /// columns. Works while the sandbox runs. Automatic and session mounts are not listed.
+    /// columns. Sorting only affects the listing: mounts still apply in their saved order.
+    /// Works while the sandbox runs. Automatic and session mounts are not listed.
     #[command(visible_alias = "ls")]
     List {
         #[arg(value_parser = name)]
@@ -170,8 +171,9 @@ pub enum LayoutCommand {
     },
     /// Remove the mount at a position shown by 'layout list'
     ///
-    /// Later mounts move up one position. Removing an overlay keeps its saved changes, and
-    /// automatic mounts left out for the removed mount stay out.
+    /// The other mounts keep their saved order, and the next list renumbers them. Removing
+    /// an overlay keeps its saved changes, and automatic mounts left out for the removed
+    /// mount stay out.
     #[command(visible_aliases = &["rm", "delete"])]
     Remove {
         #[arg(value_parser = name)]

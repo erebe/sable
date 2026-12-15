@@ -18,7 +18,7 @@ use super::{
 use crate::{
     cli::{LayoutCommand, MountType},
     store::{Mode, Store},
-    utils::mounts::{Entry, EntryKind},
+    utils::mounts::{Entry, EntryKind, Layout},
 };
 
 pub(super) fn run(store: &Store, command: LayoutCommand) -> Result<()> {
@@ -36,9 +36,21 @@ pub(super) fn run(store: &Store, command: LayoutCommand) -> Result<()> {
 
 fn list(store: &Store, name: &str) -> Result<()> {
     let plan = config::load_file(&store.inspect_config(name)?)?;
-    let numbered = (1..).zip(&plan.extra.entries);
+    let entries = &plan.extra.entries;
+    let numbered = (1..).zip(by_destination(&plan.extra).map(|index| &entries[index]));
     print!("{}", mount_table::render(numbered)?);
     Ok(())
+}
+
+/// Indexes of the explicit mounts in the order `layout list` shows and numbers them:
+/// by destination, so a parent comes before its children, and in mount order for
+/// equal destinations. The saved mount order, which decides what hides what, is
+/// unchanged.
+fn by_destination(layout: &Layout) -> impl Iterator<Item = usize> {
+    let mut order: Vec<usize> = (0..layout.entries.len()).collect();
+    // Path ordering compares components, so /a/b sorts before /a-b. The sort is stable.
+    order.sort_by(|&a, &b| layout.entries[a].path.cmp(&layout.entries[b].path));
+    order.into_iter()
 }
 
 fn add(store: &Store, name: &str, mount: Mount) -> Result<()> {
@@ -57,11 +69,13 @@ fn add(store: &Store, name: &str, mount: Mount) -> Result<()> {
 fn remove(store: &Store, name: &str, position: usize) -> Result<()> {
     let sandbox = store.open(name, Mode::Modify)?;
     let mut plan = config::load(&sandbox)?;
-    ensure!(
-        (1..=plan.extra.entries.len()).contains(&position),
-        "sandbox {name} has no mount at position {position} (see 'sbl layout list {name}')"
-    );
-    plan.extra.entries.remove(position - 1);
+    let Some(index) = position
+        .checked_sub(1)
+        .and_then(|rank| by_destination(&plan.extra).nth(rank))
+    else {
+        bail!("sandbox {name} has no mount at position {position} (see 'sbl layout list {name}')");
+    };
+    plan.extra.entries.remove(index);
     // Leave the remaining sources to the next launch, which rechecks them all: the
     // mount being removed may be the one whose source no longer exists.
     config::replace(&sandbox, &plan).context("saving sandbox config")
@@ -134,13 +148,32 @@ fn check_automatic_overlays(plan: &LaunchPlan) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::mounts::Layout;
 
     fn entry(path: &str, kind: EntryKind) -> Entry {
         Entry {
             path: path.into(),
             kind,
         }
+    }
+
+    #[test]
+    fn mounts_are_numbered_by_destination_with_parents_first_and_ties_in_mount_order() {
+        let tmpfs = || EntryKind::Tmpfs { mode: None };
+        let layout = Layout {
+            entries: vec![
+                entry("/home/ada/.claude/skills", tmpfs()),
+                entry("/home/ada-x", tmpfs()),
+                entry("/home/ada", tmpfs()),
+                entry("/data", EntryKind::Bind { src: "/srv".into() }),
+                entry("/home/ada/.claude", tmpfs()),
+                entry("/data", tmpfs()),
+            ],
+            excluded_roots: Vec::new(),
+        };
+        assert_eq!(
+            by_destination(&layout).collect::<Vec<_>>(),
+            [3, 5, 2, 4, 0, 1]
+        );
     }
 
     #[test]

@@ -243,13 +243,13 @@ During development, the `config.yaml` format may change. If a saved layout is in
 
 ### Change the mounts of a sandbox
 
-`sbl layout list NAME` (or `sbl layout ls NAME`) prints the explicit mounts saved from `layout.extra`, in the order Sable applies them. Each line holds the position, the mount type, the destination in the sandbox and, except for `tmpfs`, the host source, in aligned columns. Control characters in paths, such as tabs or newlines, are printed escaped (`\t`, `\n`). It reads the saved config without the sandbox lock, so it also works while the sandbox runs. Automatic and session mounts are not listed.
+`sbl layout list NAME` (or `sbl layout ls NAME`) prints the explicit mounts saved from `layout.extra`, sorted and numbered by destination, so a directory comes before the mounts inside it. Sorting only affects the listing: Sable still applies the mounts in their saved order, where a later mount covers an earlier one. Each line holds the position, the mount type, the destination in the sandbox and, except for `tmpfs`, the host source, in aligned columns. Control characters in paths, such as tabs or newlines, are printed escaped (`\t`, `\n`). It reads the saved config without the sandbox lock, so it also works while the sandbox runs. Automatic and session mounts are not listed.
 
 ```console
 $ sbl layout list demo
 1  tmpfs    /home/erebe
-2  overlay  /home/erebe/current/toto  /home/erebe/toto
-3  ro-bind  /home/erebe/.config       /home/erebe/.config
+2  ro-bind  /home/erebe/.config       /home/erebe/.config
+3  overlay  /home/erebe/current/toto  /home/erebe/toto
 ```
 
 `sbl layout add NAME TYPE PATH [DST]` appends a mount after the existing ones, like a new last entry of `layout.extra`. `TYPE` is one of the `layout.extra` types: `tmpfs`, `overlay`, `bind`, `ro-bind` or `file`. `PATH` is the host source, or the sandbox destination for `tmpfs`, and `DST` defaults to the source path. Both must be absolute paths without `..`. The `user` picker and `xdg` lists are only available in profiles.
@@ -260,7 +260,7 @@ sbl layout add demo ro-bind "$HOME/data" /data
 sbl layout add demo file "$HOME/template.txt" /scratch/notes.txt
 ```
 
-`sbl layout remove NAME POSITION` (or `rm`, `delete`) removes the mount at that position, and later mounts move up one position. It does not check the remaining sources, so it also removes a mount whose source has disappeared. The next launch checks them as usual. Removing an `overlay` keeps the changes saved under its source path, and `diff` and `merge` still see them. Automatic mounts that Sable left out for the removed mount at creation stay out, so its destination can become an empty directory.
+`sbl layout remove NAME POSITION` (or `rm`, `delete`) removes the mount at that position in `sbl layout list`. The other mounts keep their saved order, and the next listing renumbers them. It does not check the remaining sources, so it also removes a mount whose source has disappeared. The next launch checks them as usual. Removing an `overlay` keeps the changes saved under its source path, and `diff` and `merge` still see them. Automatic mounts that Sable left out for the removed mount at creation stay out, so its destination can become an empty directory.
 
 ```sh
 sbl layout rm demo 2
