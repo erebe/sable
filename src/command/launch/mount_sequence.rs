@@ -273,6 +273,245 @@ fn sandbox_working_dir(cwd: &Path, root: &Path, extra: &Layout) -> Option<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::hooks::Hooks;
+    use std::collections::BTreeMap;
+
+    fn entry(path: &str, kind: EntryKind) -> Entry {
+        Entry {
+            path: path.into(),
+            kind,
+        }
+    }
+
+    fn plan(root: &str, mounts: Vec<Entry>, extra: Layout) -> LaunchPlan {
+        LaunchPlan {
+            root: root.into(),
+            mounts: Layout {
+                entries: mounts,
+                excluded_roots: Vec::new(),
+            },
+            extra,
+            no_net: false,
+            no_dbus: false,
+            env: BTreeMap::new(),
+            ch_dir: None,
+            exec: None,
+            hooks: Hooks::default(),
+        }
+    }
+
+    fn session(entries: Vec<Entry>) -> HostSession {
+        HostSession {
+            layout: Layout {
+                entries,
+                excluded_roots: Vec::new(),
+            },
+            gpu: Some("/dev/dri".into()),
+            dns: Some("/run/systemd/resolve".into()),
+            cwd: None,
+        }
+    }
+
+    fn sandbox() -> Identity<'static> {
+        Identity {
+            dir: Path::new("/store/demo"),
+            name: "demo",
+        }
+    }
+
+    fn mounted_paths(steps: &[Step]) -> Vec<&Path> {
+        steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Tmpfs { path, .. } | Step::Dir(path) => Some(path),
+                Step::Bind { dst, .. } | Step::CopyFile { dst, .. } | Step::Overlay { dst, .. } => {
+                    Some(dst)
+                }
+                Step::Symlink { link, .. } => Some(link),
+                _ => None,
+            })
+            .map(PathBuf::as_path)
+            .collect()
+    }
+
+    #[test]
+    fn private_filesystems_come_first_and_explicit_mounts_last() -> Result<()> {
+        let mut plan = plan(
+            "/",
+            vec![entry("/home", EntryKind::ParentDirectory)],
+            Layout {
+                entries: vec![
+                    entry("/home/ada", EntryKind::Tmpfs { mode: None }),
+                    entry(
+                        "/home/ada/app",
+                        EntryKind::Overlay {
+                            src: "/home/ada/src/app".into(),
+                        },
+                    ),
+                ],
+                excluded_roots: Vec::new(),
+            },
+        );
+        plan.env.insert("EDITOR".into(), "nvim".into());
+        plan.no_net = true;
+        plan.ch_dir = Some("/home/ada/app".into());
+        let session = session(vec![entry(
+            "/run/user/1000",
+            EntryKind::Tmpfs { mode: Some(0o700) },
+        )]);
+
+        let tmpfs = |path: &str, mode| Step::Tmpfs {
+            path: path.into(),
+            mode,
+        };
+        let env = |key: &str, value: &str| Step::SetEnv {
+            key: key.into(),
+            value: value.into(),
+        };
+        assert_eq!(
+            assemble(&plan, &session, &sandbox())?,
+            [
+                env("EDITOR", "nvim"),
+                env("SANDBOX", "/store/demo"),
+                env("SANDBOX_NAME", "demo"),
+                Step::ProcAndDev,
+                tmpfs("/tmp", None),
+                tmpfs("/run", None),
+                read_only("/sys"),
+                Step::Dir("/home".into()),
+                tmpfs("/run/user/1000", Some(0o700)),
+                bind(Bind::Device, Path::new("/dev/dri"), Path::new("/dev/dri")),
+                read_only("/run/systemd/resolve"),
+                tmpfs("/home/ada", None),
+                Step::Overlay {
+                    src: "/home/ada/src/app".into(),
+                    dst: "/home/ada/app".into(),
+                },
+                Step::UnshareNetwork,
+                Step::Chdir("/home/ada/app".into()),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_paths_are_never_restored_by_system_or_session_mounts() -> Result<()> {
+        let hidden = ["/sys", "/run/user", "/dev/dri", "/run/systemd", "/store"];
+        let plan = plan(
+            "/",
+            Vec::new(),
+            Layout {
+                entries: Vec::new(),
+                excluded_roots: hidden.map(PathBuf::from).to_vec(),
+            },
+        );
+        let session = session(vec![
+            entry("/run/user/1000/bus", EntryKind::OptionalReadOnlyBind),
+            entry(
+                "/store/demo/upper/secret",
+                EntryKind::CopyFile {
+                    src: "/store/demo/upper/secret".into(),
+                    mode: None,
+                },
+            ),
+            entry("/run/media", EntryKind::OptionalReadOnlyBind),
+        ]);
+        let steps = assemble(&plan, &session, &sandbox())?;
+        let mounted = mounted_paths(&steps);
+        for path in hidden {
+            assert!(
+                !mounted.iter().any(|mounted| mounted.starts_with(path)),
+                "{path} restored: {mounted:?}"
+            );
+        }
+        assert!(mounted.contains(&Path::new("/run/media")));
+        Ok(())
+    }
+
+    #[test]
+    fn discovered_entries_map_under_the_root_while_explicit_sources_stay_host_paths() -> Result<()>
+    {
+        let plan = plan(
+            "/rootfs",
+            vec![
+                entry("/etc", EntryKind::Directory { overlayable: true }),
+                entry("/etc/hosts", EntryKind::File { size: 12 }),
+                entry(
+                    "/var/big",
+                    EntryKind::File {
+                        size: MAX_COPIED_FILE_SIZE + 1,
+                    },
+                ),
+                entry("/nfs", EntryKind::Directory { overlayable: false }),
+                entry("/root", EntryKind::OptionalReadOnlyBind),
+                entry(
+                    "/bin",
+                    EntryKind::Symlink {
+                        target: "usr/bin".into(),
+                    },
+                ),
+            ],
+            Layout {
+                entries: vec![entry("/data", EntryKind::Bind { src: "/srv".into() })],
+                excluded_roots: Vec::new(),
+            },
+        );
+        let mut session = session(Vec::new());
+        (session.gpu, session.dns) = (None, None);
+        let steps = assemble(&plan, &session, &sandbox())?;
+        let mounts = steps
+            .iter()
+            .skip_while(|step| **step != read_only("/sys"))
+            .skip(1)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            mounts,
+            [
+                &Step::Overlay {
+                    src: "/rootfs/etc".into(),
+                    dst: "/etc".into()
+                },
+                &Step::CopyFile {
+                    src: "/rootfs/etc/hosts".into(),
+                    dst: "/etc/hosts".into(),
+                    mode: None
+                },
+                &bind(
+                    Bind::ReadOnly,
+                    Path::new("/rootfs/var/big"),
+                    Path::new("/var/big")
+                ),
+                &bind(Bind::ReadOnly, Path::new("/rootfs/nfs"), Path::new("/nfs")),
+                &bind(
+                    Bind::TryReadOnly,
+                    Path::new("/rootfs/root"),
+                    Path::new("/root")
+                ),
+                &Step::Symlink {
+                    target: "usr/bin".into(),
+                    link: "/bin".into()
+                },
+                &bind(Bind::ReadWrite, Path::new("/srv"), Path::new("/data")),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn host_working_directory_is_translated_unless_the_plan_names_one() -> Result<()> {
+        let mut plan = plan("/rootfs", Vec::new(), Layout::default());
+        let mut session = session(Vec::new());
+        session.cwd = Some("/rootfs/src".into());
+        let chdir = |plan: &LaunchPlan, session: &HostSession| -> Result<Option<Step>> {
+            Ok(assemble(plan, session, &sandbox())?
+                .into_iter()
+                .find(|step| matches!(step, Step::Chdir(_))))
+        };
+        assert_eq!(chdir(&plan, &session)?, Some(Step::Chdir("/src".into())));
+        plan.ch_dir = Some("/work".into());
+        assert_eq!(chdir(&plan, &session)?, Some(Step::Chdir("/work".into())));
+        Ok(())
+    }
 
     #[test]
     fn working_dir_respects_the_root_and_profile_mounts() {
@@ -296,5 +535,17 @@ mod tests {
                 "{cwd}"
             );
         }
+    }
+
+    #[test]
+    fn the_command_line_wins_over_the_saved_exec_which_wins_over_the_shell() {
+        let shell = || OsString::from("/bin/zsh");
+        let exec = || Some(vec!["herdr".to_owned(), "server".to_owned()]);
+        assert_eq!(
+            program(vec!["bash".into()], exec(), shell()),
+            [OsString::from("bash")]
+        );
+        assert_eq!(program(Vec::new(), exec(), shell()), ["herdr", "server"]);
+        assert_eq!(program(Vec::new(), None, shell()), [shell()]);
     }
 }
