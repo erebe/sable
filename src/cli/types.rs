@@ -139,7 +139,7 @@ pub struct ChangeSelection {
     pub name: String,
     /// Include only this absolute path and its descendants
     #[arg(short, long, value_name = "PATH", default_value = "/",
-          value_parser = PathBufValueParser::new().try_map(filter_path))]
+          value_parser = PathBufValueParser::new().try_map(absolute_path))]
     pub filter: PathBuf,
 }
 
@@ -217,7 +217,7 @@ fn sandbox_root(value: OsString) -> PathBuf {
     }
 }
 
-fn filter_path(path: PathBuf) -> Result<PathBuf, &'static str> {
+fn absolute_path(path: PathBuf) -> Result<PathBuf, &'static str> {
     if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
         return Err("expected an absolute path without '..'");
     }
