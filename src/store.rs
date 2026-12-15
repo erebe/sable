@@ -339,4 +339,58 @@ mod tests {
         assert!(sandbox.baseline().is_err());
         Ok(())
     }
+
+    #[test]
+    fn creating_a_sandbox_makes_a_private_store_with_layers_and_a_stamp() -> Result<()> {
+        let (_temp, store) = temp_store()?;
+        assert!(!store.contains("demo")?);
+        let sandbox = store.open("demo", Mode::Create)?;
+        assert!(store.contains("demo")?);
+        assert_eq!(sandbox.path(), store.sandbox_dir("demo"));
+        assert_eq!(store.root.metadata()?.mode() & 0o777, 0o700);
+        for entry in [UPPER, WORK] {
+            assert!(sandbox.path.join(entry).is_dir(), "{entry}");
+        }
+        assert!(sandbox.path.join(CREATED).is_file());
+        drop(sandbox);
+        assert!(store.open("demo", Mode::Create).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_held_lock_makes_the_sandbox_busy_unless_the_caller_ignores_it() -> Result<()> {
+        let (_temp, store) = temp_store()?;
+        let holder = store.open("demo", Mode::Create)?;
+        let error = store.open("demo", Mode::Modify).err().context("opened")?;
+        assert!(error.to_string().contains("busy"), "{error}");
+        store.open_existing("demo", Lock::IgnoreBusy)?;
+        drop(holder);
+        store.open_existing("demo", Lock::Required)?;
+        Ok(())
+    }
+
+    #[test]
+    fn layers_mirror_host_paths_and_refuse_symlinks() -> Result<()> {
+        let (temp, store) = temp_store()?;
+        let sandbox = store.open("demo", Mode::Create)?;
+        let (upper, work) = sandbox.prepare_layers(Path::new("/home/ada"))?;
+        assert_eq!(upper, sandbox.upper().join("home/ada"));
+        assert_eq!(work, sandbox.path.join(WORK).join("home/ada"));
+        assert!(upper.is_dir() && work.is_dir());
+        std::os::unix::fs::symlink(temp.path(), sandbox.upper().join("link"))?;
+        assert!(sandbox.prepare_layers(Path::new("/link/child")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn remove_deletes_directories_overlayfs_left_unreadable() -> Result<()> {
+        let (_temp, store) = temp_store()?;
+        let sandbox = store.open("demo", Mode::Create)?;
+        let locked = sandbox.path.join(WORK).join("index");
+        fs::create_dir_all(locked.join("inner"))?;
+        fs::set_permissions(&locked, Permissions::from_mode(0o000))?;
+        sandbox.remove()?;
+        assert!(!store.contains("demo")?);
+        Ok(())
+    }
 }
