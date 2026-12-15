@@ -21,6 +21,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Launch(args) => launch::run(store, args),
         Command::List => store.list(),
         Command::Remove { name } => remove(&store, name),
+        Command::Layout(command) => launch::layout(&store, command),
         Command::Diff(selection) => diff::run(&store, selection),
         Command::Merge {
             selection,

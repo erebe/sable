@@ -7,6 +7,7 @@ use clap::{
 use std::{
     env,
     ffi::OsString,
+    fmt,
     path::{Component, PathBuf},
 };
 
@@ -32,6 +33,7 @@ const DEFAULT_SANDBOX_ROOT: &str = "/workspaces";
   sbl launch -d demo my-server
   sbl logs demo -f
   sbl stop demo
+  sbl layout list demo
   sbl diff demo -f \"$HOME/progs\"
   sbl merge demo -f \"$HOME/progs\"
   sbl rm demo
@@ -71,6 +73,9 @@ pub enum Command {
     /// List named sandboxes
     #[command(visible_alias = "ls")]
     List,
+    /// Show the explicit mounts of an existing sandbox
+    #[command(subcommand)]
+    Layout(LayoutCommand),
     /// Show additions (A), modifications (M), deletions (D) and replacements (R)
     Diff(ChangeSelection),
     /// Apply a sandbox's changes to the host filesystem
@@ -124,6 +129,37 @@ source the file from ~/.bashrc, or add: source <(sbl completion bash --print)"
         #[arg(long)]
         print: bool,
     },
+}
+
+/// Inspect the explicit mounts saved in a sandbox's config.
+#[derive(Debug, Subcommand)]
+pub enum LayoutCommand {
+    /// Print the explicit mounts in the order they are applied
+    ///
+    /// Each line holds the position, type, sandbox destination and host source, separated
+    /// by tabs. Works while the sandbox runs. Automatic and session mounts are not listed.
+    #[command(visible_alias = "ls")]
+    List {
+        #[arg(value_parser = name)]
+        name: String,
+    },
+}
+
+/// The type of an explicit mount, named as in a profile's `layout.extra`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum MountType {
+    Tmpfs,
+    Overlay,
+    Bind,
+    RoBind,
+    File,
+}
+
+impl fmt::Display for MountType {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let value = self.to_possible_value().expect("no mount type is skipped");
+        f.write_str(value.get_name())
+    }
 }
 
 /// A shell that `sbl completion` supports.

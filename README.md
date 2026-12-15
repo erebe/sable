@@ -42,6 +42,7 @@ Use `sbl NAME` or `sbl launch NAME` to open a shell in a new or saved sandbox. W
 | `sbl stop NAME` | Stop a sandbox started with `-d`. |
 | `sbl logs NAME [-f] [-n COUNT]` | Show the output of a sandbox started with `-d`. `-f` keeps following it, `-n` limits it to the last lines. |
 | `sbl list` or `sbl ls` | List named sandboxes in the current store. |
+| `sbl layout list NAME` | Show the explicit mounts saved for a sandbox. See [Change the mounts of a sandbox](#change-the-mounts-of-a-sandbox). |
 | `sbl diff NAME [-f PATH]` | List added (A), modified (M), deleted (D) and replaced (R) paths under an absolute path (default `/`). A running sandbox can change during inspection. |
 | `sbl merge NAME [-f PATH] [-F] [-y] [--unsafe-ignore-lock]` | Apply changes under an absolute path (default `/`). `-F` or `--force` overrides timestamp conflicts. `-y` skips the prompt and is required without a terminal. `--unsafe-ignore-lock` merges even when the sandbox is busy (see [Merge behavior](#merge-behavior)). |
 | `sbl completion bash` or `sbl completion fish` | Install Tab completion for the shell. See [Shell completion](#shell-completion). |
@@ -237,6 +238,17 @@ The first launch saves the discovered filesystem layout and the resolved profile
 Each launch starts a new process. Temporary filesystems start empty. The launcher refreshes desktop sockets, GPU access, DNS and OpenSSH configuration for the current session. If a mount hides your working directory, Bubblewrap chooses a fallback directory. A missing required source or unreadable layout stops the launch.
 
 During development, the `config.yaml` format may change. If a saved layout is incompatible, use a new sandbox name.
+
+### Change the mounts of a sandbox
+
+`sbl layout list NAME` (or `sbl layout ls NAME`) prints the explicit mounts saved from `layout.extra`, in the order Sable applies them. Each line holds the position, the mount type, the destination in the sandbox and, except for `tmpfs`, the host source, separated by tabs. It reads the saved config without the sandbox lock, so it also works while the sandbox runs. Automatic and session mounts are not listed.
+
+```console
+$ sbl layout list demo
+1	tmpfs	/home/erebe
+2	overlay	/home/erebe/current/toto	/home/erebe/toto
+3	ro-bind	/home/erebe/.config	/home/erebe/.config
+```
 
 ### Pick directories on first launch
 

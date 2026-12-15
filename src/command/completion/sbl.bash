@@ -78,12 +78,18 @@ _sbl() {
         fi
         if [[ -z $cmd ]]; then
             case $word in
-                launch | list | ls | diff | merge | remove | rm | delete | stop | logs | completion | help)
+                launch | list | ls | layout | diff | merge | remove | rm | delete | stop | logs | completion | help)
                     cmd=$word
                     continue
                     ;;
                 *) cmd=launch ;; # 'sbl NAME' is short for 'sbl launch NAME'
             esac
+        elif [[ $cmd == layout ]]; then
+            # Name the layout command after its action, for example layout-list for 'layout ls'.
+            case $word in
+                list | ls) cmd=layout-list ;;
+            esac
+            continue
         fi
         # Everything after the program belongs to it.
         if [[ $cmd == launch ]] && ((pos >= 1)); then
@@ -125,7 +131,7 @@ _sbl() {
     case $cmd in
         '')
             _sbl_add < <(_sbl_sandboxes)
-            _sbl_add <<<$'launch\nlist\nls\ndiff\nmerge\nremove\nrm\ndelete\nstop\nlogs\ncompletion\nhelp'
+            _sbl_add <<<$'launch\nlist\nls\nlayout\ndiff\nmerge\nremove\nrm\ndelete\nstop\nlogs\ncompletion\nhelp'
             ;;
         launch)
             if ((pos == 0)); then
@@ -135,14 +141,17 @@ _sbl() {
                 mapfile -t COMPREPLY < <(compgen -c -- "$cur")
             fi
             ;;
-        diff | merge | remove | rm | delete | stop | logs)
+        layout)
+            _sbl_add <<<$'list\nls'
+            ;;
+        layout-list | diff | merge | remove | rm | delete | stop | logs)
             ((pos == 0)) && _sbl_add < <(_sbl_sandboxes)
             ;;
         completion)
             ((pos == 0)) && _sbl_add <<<$'bash\nfish'
             ;;
         help)
-            ((pos == 0)) && _sbl_add <<<$'launch\nlist\ndiff\nmerge\nremove\nstop\nlogs\ncompletion'
+            ((pos == 0)) && _sbl_add <<<$'launch\nlist\nlayout\ndiff\nmerge\nremove\nstop\nlogs\ncompletion'
             ;;
     esac
 }

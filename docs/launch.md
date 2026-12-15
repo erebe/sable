@@ -26,6 +26,8 @@ flowchart TD
 
 **Reopen.** Sable skips profile selection, the picker and automatic mount discovery. It ignores `-p` with a notice. A busy lock, unreadable config or missing required source stops the launch. Sable never falls back to a newly discovered layout for an existing name.
 
+**Inspect the saved mounts.** [`sbl layout`](../src/command/launch/saved_layout.rs) works on the plan's `extra` mounts in `config.yaml`. `list` reads the file through `Store::inspect_config` without taking the lock: a config is only ever published by renaming a complete file, so a running sandbox never exposes a partial one.
+
 ## 2. Turn a profile into a plan
 
 ```mermaid

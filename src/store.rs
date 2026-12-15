@@ -111,11 +111,22 @@ impl Store {
 
     /// A live diff may read a running sandbox without acquiring its lock.
     pub fn inspect_upper(&self, name: &str) -> Result<PathBuf> {
+        let path = self.inspect(name)?;
+        check_layers(&path, false)?;
+        Ok(path.join(UPPER))
+    }
+
+    /// The saved config of a sandbox that may be running. A config is only ever
+    /// published by renaming a complete file, so reading it needs no lock.
+    pub fn inspect_config(&self, name: &str) -> Result<PathBuf> {
+        Ok(self.inspect(name)?.join(CONFIG))
+    }
+
+    fn inspect(&self, name: &str) -> Result<PathBuf> {
         self.check()?;
         let path = self.sandbox_dir(name);
         check_sandbox(&path)?;
-        check_layers(&path, false)?;
-        Ok(path.join(UPPER))
+        Ok(path)
     }
 
     pub fn open(&self, name: &str, mode: Mode) -> Result<Sandbox> {

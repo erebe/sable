@@ -12,7 +12,7 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::{BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 #[derive(Serialize, Deserialize)]
@@ -221,8 +221,12 @@ impl From<Entry> for mounts::Entry {
 }
 
 pub(super) fn load(sandbox: &Sandbox) -> Result<LaunchPlan> {
-    let path = sandbox.config_file();
-    let file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
+    load_file(&sandbox.config_file())
+}
+
+/// Read a config without holding its sandbox's lock, see `Store::inspect_config`.
+pub(super) fn load_file(path: &Path) -> Result<LaunchPlan> {
+    let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     ensure!(
         file.metadata()?.is_file(),
         "invalid sandbox config {}",
@@ -255,7 +259,6 @@ pub(super) fn save(sandbox: &Sandbox, plan: &LaunchPlan) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn yaml_round_trips_through_the_launch_plan() -> Result<()> {

@@ -100,6 +100,7 @@ fn profile_option_is_visible_only_in_launch_help() {
     for args in [
         &["--help"][..],
         &["list", "--help"],
+        &["layout", "list", "--help"],
         &["diff", "--help"],
         &["merge", "--help"],
         &["remove", "--help"],
@@ -1795,6 +1796,49 @@ fn populate_saved(f: &Fixture, exec: Option<&str>) {
         config.push_str(&format!("exec: [{exec}]\n"));
     }
     fs::write(f.store.join("demo/config.yaml"), config).unwrap();
+}
+
+/// A saved sandbox whose config holds these explicit mounts.
+fn populate_saved_extra(f: &Fixture, entries: &str) -> PathBuf {
+    f.populate();
+    let empty = "{entries: [], excluded_roots: []}";
+    let path = f.store.join("demo/config.yaml");
+    fs::write(
+        &path,
+        format!(
+            "mounts: {empty}\nprofile: {{entries: [{entries}], excluded_roots: []}}\n\
+             no_net: false\nno_dbus: false\nenv: {{}}\n"
+        ),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn layout_list_prints_the_saved_explicit_mounts_even_while_busy() {
+    let f = Fixture::new();
+    populate_saved_extra(
+        &f,
+        "{path: /scratch, kind: {Tmpfs: {mode: null}}},
+         {path: /work/café, kind: {Overlay: {src: /projects/café}}},
+         {path: /config, kind: {ReadOnlyBind: {src: /etc}}}",
+    );
+    let lock = fs::File::create(f.store.join("demo/.lock")).unwrap();
+    lock.lock().unwrap();
+    for list in ["list", "ls"] {
+        assert_eq!(
+            f.ok(&["layout", list, "demo"]),
+            "1\ttmpfs\t/scratch\n2\toverlay\t/work/café\t/projects/café\n3\tro-bind\t/config\t/etc\n"
+        );
+    }
+    drop(lock);
+    assert!(
+        f.err(&["layout", "list", "other"])
+            .contains("no sandbox directory")
+    );
+    f.err(&["layout", "list", "../demo"]);
+    fs::remove_file(f.store.join("demo/config.yaml")).unwrap();
+    assert!(f.err(&["layout", "list", "demo"]).contains("config.yaml"));
 }
 
 #[test]

@@ -8,12 +8,13 @@ mod mount_sequence;
 mod picker;
 mod profile;
 mod run;
+mod saved_layout;
 
 use anyhow::{Result, ensure};
 use std::path::{Component, Path};
 
 use crate::{
-    cli::Launch,
+    cli::{Launch, LayoutCommand},
     command::hooks::Hooks,
     store::{Sandbox, Store},
 };
@@ -29,6 +30,11 @@ pub(super) fn run(store: Store, args: Launch) -> Result<()> {
 /// Hooks saved in the sandbox's config, read before `sbl rm` deletes it.
 pub(super) fn saved_hooks(sandbox: &Sandbox) -> Result<Hooks> {
     config::load_hooks(sandbox)
+}
+
+/// Inspect the explicit mounts saved in a sandbox's config.
+pub(super) fn layout(store: &Store, command: LayoutCommand) -> Result<()> {
+    saved_layout::run(store, command)
 }
 
 fn validate_path(field: &str, path: &Path) -> Result<()> {
