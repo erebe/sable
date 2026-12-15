@@ -3,49 +3,45 @@
 use anyhow::Result;
 use std::{
     os::unix::process::ExitStatusExt,
-    path::{self, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
-use super::launch_plan::LaunchPlan;
+use super::{launch_plan::LaunchPlan, mount_sequence::HostSession};
 use crate::{
     cli::Launch,
     command::hooks::{self, Event, Target},
     store::{Sandbox, Store},
     utils::{
         bwrap::{Bind, Bwrap},
-        dns_resolver, gpu,
         mounts::{Entry, EntryKind, Layout},
-        ssh_config, xdg_runtime_dir,
     },
 };
 
 pub fn run(store: Store, mut args: Launch) -> Result<()> {
-    let (
-        sandbox,
-        LaunchPlan {
-            root,
-            mounts,
-            extra,
-            no_net,
-            no_dbus,
-            env,
-            ch_dir,
-            exec,
-            hooks,
-        },
-    ) = LaunchPlan::prepare_sandbox(&store, &args)?;
+    let (sandbox, plan) = LaunchPlan::prepare_sandbox(&store, &args)?;
+    let HostSession {
+        layout: mut session,
+        gpu,
+        dns,
+        cwd,
+    } = HostSession::probe(args.runtime_dir, &plan, &store.root)?;
+    let LaunchPlan {
+        root,
+        mounts,
+        extra,
+        no_net,
+        no_dbus: _,
+        env,
+        ch_dir,
+        exec,
+        hooks,
+    } = plan;
     // The command line wins over the profile's exec, which wins over the user's shell.
     if args.argv.is_empty() {
         args.argv = match exec {
             Some(exec) => exec.into_iter().map(Into::into).collect(),
             None => vec![args.shell],
         };
-    }
-    // Runtime sockets, devices and generated system files belong to the current session.
-    let mut session = xdg_runtime_dir::discover(args.runtime_dir, no_dbus)?;
-    // Alternate roots supply their own /etc. Never copy in the host's SSH files.
-    if root == Path::new("/") {
-        session = session.merge(ssh_config::discover(&store.root)?);
     }
     // Session discovery must not restore paths hidden by the profile.
     session.entries.retain(|entry| !extra.excludes(&entry.path));
@@ -58,12 +54,12 @@ pub fn run(store: Store, mut args: Launch) -> Result<()> {
     builder.apply_layout(&session, Path::new("/"))?;
 
     // Bubblewrap's private /dev lacks GPU nodes. Device binds allow hardware rendering.
-    if let Some(path) = gpu::discover().filter(|path| !extra.excludes(path)) {
+    if let Some(path) = gpu.filter(|path| !extra.excludes(path)) {
         builder.bwrap.bind(Bind::Device, &path);
     }
 
     // The private /run hides both the resolv.conf symlink target and the nss-resolve socket.
-    if let Some(path) = dns_resolver::discover().filter(|path| !extra.excludes(path)) {
+    if let Some(path) = dns.filter(|path| !extra.excludes(path)) {
         builder.bwrap.bind(Bind::ReadOnly, &path);
     }
     // Profile mounts come last so a parent tmpfs can hide default mounts
@@ -75,7 +71,7 @@ pub fn run(store: Store, mut args: Launch) -> Result<()> {
     // An explicit ch_dir is a sandbox path, so it needs no translation and may be any mount.
     let working_dir = match ch_dir {
         Some(dir) => Some(dir),
-        None => sandbox_working_dir(&path::absolute(".")?, &root, &extra),
+        None => cwd.and_then(|cwd| sandbox_working_dir(&cwd, &root, &extra)),
     };
     if let Some(dir) = working_dir {
         builder.bwrap.chdir(&dir);

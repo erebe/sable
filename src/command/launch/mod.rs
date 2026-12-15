@@ -4,6 +4,7 @@ mod config;
 mod detach;
 mod extra;
 mod launch_plan;
+mod mount_sequence;
 mod picker;
 mod profile;
 mod run;
