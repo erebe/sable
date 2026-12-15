@@ -223,7 +223,7 @@ pub(super) fn load_hooks(sandbox: &Sandbox) -> Result<Hooks> {
 
 pub(super) fn save(sandbox: &Sandbox, plan: &LaunchPlan) -> Result<()> {
     // Publish the complete config under the sandbox lock, never replace an existing one.
-    let mut file = tempfile::NamedTempFile::new_in(&sandbox.path)?;
+    let mut file = tempfile::NamedTempFile::new_in(sandbox.path())?;
     let yaml = serde_saphyr::to_string(&ConfigFile::from(plan))?;
     file.write_all(yaml.as_bytes())?;
     file.as_file().sync_all()?;

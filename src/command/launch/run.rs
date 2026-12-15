@@ -137,7 +137,7 @@ impl LaunchBuilder {
         for (key, value) in env {
             bwrap.set_env(&key, value);
         }
-        bwrap.set_env("SANDBOX", &sandbox.path);
+        bwrap.set_env("SANDBOX", sandbox.path());
         bwrap.set_env("SANDBOX_NAME", name);
         // Install private filesystems before mounting paths below them.
         bwrap.proc_and_dev();

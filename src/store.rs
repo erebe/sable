@@ -22,8 +22,9 @@ pub struct Store {
 }
 
 /// Owning the file keeps the exclusive lock, when acquired, until the operation finishes.
+/// Callers reach entries through methods, so the directory layout stays in this module.
 pub struct Sandbox {
-    pub path: PathBuf,
+    path: PathBuf,
     _lock: File,
 }
 
@@ -194,6 +195,11 @@ fn check_layers(path: &Path, create: bool) -> Result<()> {
 }
 
 impl Sandbox {
+    /// The sandbox directory, for display and for the `SANDBOX` variable.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn upper(&self) -> PathBuf {
         self.path.join(UPPER)
     }

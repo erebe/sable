@@ -64,7 +64,7 @@ pub(super) fn run(
     println!(
         "merged {} change(s). Saved overlay retained at {}",
         changes.len(),
-        sandbox.path.display()
+        sandbox.path().display()
     );
     Ok(())
 }
