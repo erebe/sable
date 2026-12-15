@@ -42,7 +42,7 @@ Use `sbl NAME` or `sbl launch NAME` to open a shell in a new or saved sandbox. W
 | `sbl stop NAME` | Stop a sandbox started with `-d`. |
 | `sbl logs NAME [-f] [-n COUNT]` | Show the output of a sandbox started with `-d`. `-f` keeps following it, `-n` limits it to the last lines. |
 | `sbl list` or `sbl ls` | List named sandboxes in the current store. |
-| `sbl layout list NAME` | Show the explicit mounts saved for a sandbox. See [Change the mounts of a sandbox](#change-the-mounts-of-a-sandbox). |
+| `sbl layout view NAME [--plain]` | Browse and edit saved mounts in a tree or print a table. See [Change the mounts of a sandbox](#change-the-mounts-of-a-sandbox). |
 | `sbl layout add NAME TYPE PATH [DST]` | Append an explicit mount to an existing sandbox, applied from its next launch. |
 | `sbl layout remove NAME DST` or `sbl layout rm NAME DST` | Remove an explicit mount by its sandbox destination, effective on the next launch. |
 | `sbl diff NAME [-f PATH]` | List added (A), modified (M), deleted (D) and replaced (R) paths under an absolute path (default `/`). A running sandbox can change during inspection. |
@@ -243,13 +243,28 @@ During development, the `config.yaml` format may change. If a saved layout is in
 
 ### Change the mounts of a sandbox
 
-`sbl layout list NAME` (or `sbl layout ls NAME`) prints the explicit mounts saved from `layout.extra`, sorted and numbered by destination, so a directory comes before the mounts inside it. Sorting only affects the listing: Sable still applies the mounts in their saved order, where a later mount covers an earlier one. Each line holds the position, the mount type, the destination in the sandbox and, except for `tmpfs`, the host source, in aligned columns. Control characters in paths, such as tabs or newlines, are printed escaped (`\t`, `\n`). It reads the saved config without the sandbox lock, so it also works while the sandbox runs. Automatic and session mounts are not listed.
+`sbl layout view NAME` opens the saved sandbox layout as a tree. It shows three levels below `/` by default: `/a/b/c` is visible, but its children are collapsed. The right columns show each entry's origin (`auto` or `explicit`) and type. Select a row to see its sandbox destination and host source or symlink target. `dir` means Sable creates a directory, `ro-bind?` is an optional read-only bind, and rows without a type only group children.
+
+- **s** cycles the source: **Full** (both groups), **Extra** (explicit entries from `layout.extra` and later additions) and **AutoMounts** (automatic entries saved at creation). Each source remembers its selection and collapsed branches.
+- **f** opens the mount type filter. Move with **↑/↓** or **k/j**, use **Space** to toggle individual types, and press **Enter** to apply or **Esc** to cancel. Inside the filter, **a** selects all types or clears them if all are selected. The selection applies across sources until you quit.
+- **a** adds an explicit mount. Use **←/→** to choose its type, then **Enter** to advance and save on the last field. **Tab** cycles between fields. For `tmpfs`, enter only the destination. For other types, leave the destination blank to reuse the source path.
+- **d** asks to delete the selected explicit mount. Press **y** to confirm. Even if several mounts share a destination, only the selected entry is removed. **Esc** cancels either dialog.
+- **↑/↓** or **k/j** move between visible rows. **PgUp/PgDn** move a page; **g/G** jump to the first or last row.
+- **←/→** or **h/l** collapse or expand a directory, then move to its parent or first child. **Enter** or **Space** toggles a branch.
+- **q** or **Esc** quits.
+
+The tree reads the saved config without locking the sandbox and refreshes after each edit. Edits apply on the next launch, even if the sandbox is running now. It shows saved entries, not live mounts: session-only mounts are omitted, and entries covered by later mounts still appear. Sorting by destination only affects the display: Sable still applies mounts in their saved order.
+
+Use `--plain` to print both groups in a numbered table. Sable also uses this format when stdin or stdout is redirected. Tabs and newlines in paths are escaped (`\t`, `\n`).
 
 ```console
-$ sbl layout list demo
-1  tmpfs    /home/erebe
-2  ro-bind  /home/erebe/.config       /home/erebe/.config
-3  overlay  /home/erebe/current/toto  /home/erebe/toto
+$ sbl layout view demo --plain
+1  auto      symlink  /bin                      usr/bin
+2  auto      overlay  /etc                      /etc
+3  auto      dir      /home
+4  explicit  tmpfs    /home/erebe
+5  explicit  ro-bind  /home/erebe/.config       /home/erebe/.config
+6  explicit  overlay  /home/erebe/current/toto  /home/erebe/toto
 ```
 
 `sbl layout add NAME TYPE PATH [DST]` appends a mount after the existing ones, like a new last entry of `layout.extra`. `TYPE` is one of the `layout.extra` types: `tmpfs`, `overlay`, `bind`, `ro-bind` or `file`. `PATH` is the host source, or the sandbox destination for `tmpfs`, and `DST` defaults to the source path. Both must be absolute paths without `..`. The `user` picker and `xdg` lists are only available in profiles.
@@ -260,7 +275,7 @@ sbl layout add demo ro-bind "$HOME/data" /data
 sbl layout add demo file "$HOME/template.txt" /scratch/notes.txt
 ```
 
-`sbl layout remove NAME DST` (or `rm`, `delete`) takes the absolute sandbox destination shown by `sbl layout list`, not the row number or host source. If several mounts share that destination, Sable removes only the last one applied. Mounts below that path and all other entries keep their saved order. It does not check the remaining sources, so it also removes a mount whose source has disappeared. The next launch checks them as usual. Removing an `overlay` keeps the changes saved under its source path, and `diff` and `merge` still see them. Automatic mounts that Sable left out for the removed mount at creation stay out, so its destination can become an empty directory.
+`sbl layout remove NAME DST` (or `rm`, `delete`) takes the absolute sandbox destination shown by `sbl layout view`, not the row number or host source. Only explicit mounts can be removed. If several share that destination, Sable removes only the last one applied. Mounts below that path and all other entries keep their saved order. It does not check the remaining sources, so it also removes a mount whose source has disappeared. The next launch checks them as usual. Removing an `overlay` keeps the changes saved under its source path, and `diff` and `merge` still see them. Automatic mounts that Sable left out for the removed mount at creation stay out, so its destination can become an empty directory.
 
 ```sh
 sbl layout rm demo /data

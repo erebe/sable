@@ -2,7 +2,7 @@
 # Sandbox names come from 'sbl list' and profile names from profile.d, read on each Tab.
 
 # Print three lines describing the words before the cursor: the subcommand
-# ('-' before one, 'launch' for 'sbl NAME', 'layout-list' for 'sbl layout ls'),
+# ('-' before one, 'launch' for 'sbl NAME', 'layout-view' for 'sbl layout view'),
 # how many of its positional
 # arguments are complete, and the index of the launched program (0 if none yet).
 function __sbl_state
@@ -34,8 +34,8 @@ function __sbl_state
             set cmd launch
         else if test $cmd = layout
             switch $word
-                case list ls
-                    set cmd layout-list
+                case view
+                    set cmd layout-view
                 case add
                     set cmd layout-$word
                 case remove rm delete
@@ -125,7 +125,7 @@ complete -c sbl -n '__sbl_at 0 -' -s V -l version -d 'Print version'
 # Subcommands, and sandbox names for 'sbl NAME'
 complete -c sbl -n '__sbl_at 0 -' -a launch -d 'Run a program in a sandbox (default)'
 complete -c sbl -n '__sbl_at 0 -' -a 'list ls' -d 'List named sandboxes'
-complete -c sbl -n '__sbl_at 0 -' -a layout -d 'Show or change the explicit mounts of a sandbox'
+complete -c sbl -n '__sbl_at 0 -' -a layout -d 'Browse saved mounts or change explicit mounts'
 complete -c sbl -n '__sbl_at 0 -' -a diff -d 'Show changes in a sandbox'
 complete -c sbl -n '__sbl_at 0 -' -a merge -d 'Apply a sandbox\'s changes to the host'
 complete -c sbl -n '__sbl_at 0 -' -a 'remove rm delete' -d 'Delete a sandbox and its changes'
@@ -133,11 +133,12 @@ complete -c sbl -n '__sbl_at 0 -' -a stop -d 'Stop a detached sandbox'
 complete -c sbl -n '__sbl_at 0 -' -a logs -d 'Show the output of a detached sandbox'
 complete -c sbl -n '__sbl_at 0 -' -a completion -d 'Install shell completion'
 complete -c sbl -n '__sbl_at 0 -' -a help -d 'Print help for a subcommand'
-complete -c sbl -n '__sbl_at 0 - launch layout-list layout-add layout-remove diff merge remove rm delete stop logs' -a '(__sbl_sandboxes)' -d Sandbox
+complete -c sbl -n '__sbl_at 0 - launch layout-view layout-add layout-remove diff merge remove rm delete stop logs' -a '(__sbl_sandboxes)' -d Sandbox
 complete -c sbl -n '__sbl_at 0 help' -a 'launch list layout diff merge remove stop logs completion'
 
 # layout
-complete -c sbl -n '__sbl_at 0 layout' -a 'list ls' -d 'Show the explicit mounts'
+complete -c sbl -n '__sbl_at 0 layout' -a view -d 'Browse and edit saved mounts'
+complete -c sbl -n '__sbl_cmd layout-view' -l plain -d 'Print a table instead of opening the tree'
 complete -c sbl -n '__sbl_at 0 layout' -a add -d 'Append a mount'
 complete -c sbl -n '__sbl_at 0 layout' -a 'remove rm delete' -d 'Remove a mount'
 complete -c sbl -n '__sbl_at 1 layout-add' -a 'tmpfs overlay bind ro-bind file' -d 'Mount type'

@@ -34,7 +34,7 @@ const DEFAULT_SANDBOX_ROOT: &str = "/workspaces";
   sbl logs demo -f
   sbl stop demo
   sbl layout add demo ro-bind \"$HOME/data\" /data
-  sbl layout list demo
+  sbl layout view demo
   sbl layout rm demo /data
   sbl diff demo -f \"$HOME/progs\"
   sbl merge demo -f \"$HOME/progs\"
@@ -75,9 +75,9 @@ pub enum Command {
     /// List named sandboxes
     #[command(visible_alias = "ls")]
     List,
-    /// Show or change the explicit mounts of an existing sandbox
+    /// Browse saved mounts or change explicit mounts in an existing sandbox
     ///
-    /// Changes apply from the next launch. A running sandbox is busy and cannot be changed.
+    /// Edits are allowed while the sandbox runs and apply on the next launch.
     #[command(subcommand)]
     Layout(LayoutCommand),
     /// Show additions (A), modifications (M), deletions (D) and replacements (R)
@@ -135,18 +135,22 @@ source the file from ~/.bashrc, or add: source <(sbl completion bash --print)"
     },
 }
 
-/// Inspect or change the explicit mounts saved in a sandbox's config.
+/// Browse the saved layout or change its explicit mounts.
 #[derive(Debug, Subcommand)]
 pub enum LayoutCommand {
-    /// Print the explicit mounts, sorted and numbered by destination
+    /// Browse saved mounts and edit explicit entries in a collapsible tree
     ///
-    /// Each line holds the position, type, sandbox destination and host source, in aligned
-    /// columns. Sorting only affects the listing: mounts still apply in their saved order.
-    /// Works while the sandbox runs. Automatic and session mounts are not listed.
-    #[command(visible_alias = "ls")]
-    List {
+    /// Press s to cycle sources: Full, Extra (explicit) and AutoMounts (automatic).
+    /// Press f to filter mount types. Space toggles a type, Enter applies, Esc cancels.
+    /// The tree shows three levels below /. Press a to add or d to delete an explicit mount.
+    /// Use the arrows or hjkl to navigate, Enter or Space to toggle a branch and q to quit.
+    /// Pipes and redirects get the full table. Session-only mounts are not saved or listed.
+    View {
         #[arg(value_parser = name)]
         name: String,
+        /// Print an aligned table instead of opening the interactive tree
+        #[arg(long)]
+        plain: bool,
     },
     /// Append a mount, applied after the existing ones
     ///
@@ -180,7 +184,7 @@ pub enum LayoutCommand {
     Remove {
         #[arg(value_parser = name)]
         name: String,
-        /// Absolute sandbox destination shown by 'layout list'
+        /// Absolute sandbox destination shown by 'layout view'
         #[arg(value_parser = PathBufValueParser::new().try_map(absolute_path))]
         dst: PathBuf,
     },
@@ -300,7 +304,8 @@ fn sandbox_root(value: OsString) -> PathBuf {
     }
 }
 
-fn absolute_path(path: PathBuf) -> Result<PathBuf, &'static str> {
+/// Validate paths from both command-line arguments and the interactive editor.
+pub fn absolute_path(path: PathBuf) -> Result<PathBuf, &'static str> {
     if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
         return Err("expected an absolute path without '..'");
     }

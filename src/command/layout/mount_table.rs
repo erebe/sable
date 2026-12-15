@@ -1,79 +1,150 @@
-//! Render the explicit mounts shown by `sbl layout list` as a table whose columns
-//! line up.
+//! Resolve saved destinations for both views and render the plain table.
 
+use crate::{
+    command::launch::{LaunchPlan, Step, entry_step},
+    utils::{bwrap::Bind, mounts::Entry},
+};
 use anyhow::{Result, bail};
 use std::{fmt::Write, path::Path};
 
-use crate::{
-    cli::MountType,
-    utils::mounts::{Entry, EntryKind},
-};
-
-const GAP: &str = "  ";
-
-/// One line of the table: the row number and printable cells.
-struct Row {
-    position: usize,
-    mount_type: MountType,
-    dst: String,
-    src: Option<String>,
+/// The saved section an entry came from, independent of how it is mounted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Automatic,
+    /// The original index identifies the selected entry even at stacked destinations.
+    Explicit(usize),
 }
 
-impl Row {
-    fn new(position: usize, Entry { path, kind }: &Entry) -> Result<Self> {
-        let (mount_type, src): (_, Option<&Path>) = match kind {
-            EntryKind::Tmpfs { .. } => (MountType::Tmpfs, None),
-            EntryKind::Overlay { src } => (MountType::Overlay, Some(src)),
-            EntryKind::Bind { src } => (MountType::Bind, Some(src)),
-            EntryKind::ReadOnlyBind { src } => (MountType::RoBind, Some(src)),
-            EntryKind::CopyFile { src, .. } => (MountType::File, Some(src)),
-            _ => bail!("unexpected profile entry at {}", path.display()),
+impl Origin {
+    /// Origin shown in the tree and plain table.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => "auto",
+            Self::Explicit(_) => "explicit",
+        }
+    }
+}
+
+/// The saved setup operations include more kinds than `layout add` accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Tmpfs,
+    Overlay,
+    Bind,
+    RoBind,
+    OptionalRoBind,
+    File,
+    Symlink,
+    Directory,
+}
+
+impl Kind {
+    /// Short label for the resolved launch operation.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tmpfs => "tmpfs",
+            Self::Overlay => "overlay",
+            Self::Bind => "bind",
+            Self::RoBind => "ro-bind",
+            Self::OptionalRoBind => "ro-bind?",
+            Self::File => "file",
+            Self::Symlink => "symlink",
+            Self::Directory => "dir",
+        }
+    }
+}
+
+/// Keep the original path for comparison, never the escaped display string.
+pub struct Row<'a> {
+    pub path: &'a Path,
+    pub origin: Origin,
+    pub kind: Kind,
+    pub dst: String,
+    pub src: Option<String>,
+}
+
+impl<'a> Row<'a> {
+    fn new(entry: &'a Entry, origin: Origin, root: &Path) -> Result<Self> {
+        let (kind, src) = match entry_step(entry, root)? {
+            Step::Tmpfs { .. } => (Kind::Tmpfs, None),
+            Step::Overlay { src, .. } => (Kind::Overlay, Some(src)),
+            Step::Bind {
+                kind: Bind::ReadWrite,
+                src,
+                ..
+            } => (Kind::Bind, Some(src)),
+            Step::Bind {
+                kind: Bind::ReadOnly,
+                src,
+                ..
+            } => (Kind::RoBind, Some(src)),
+            Step::Bind {
+                kind: Bind::TryReadOnly,
+                src,
+                ..
+            } => (Kind::OptionalRoBind, Some(src)),
+            Step::CopyFile { src, .. } => (Kind::File, Some(src)),
+            Step::Symlink { target, .. } => (Kind::Symlink, Some(target)),
+            Step::Dir(_) => (Kind::Directory, None),
+            _ => bail!("unexpected saved mount at {}", entry.path.display()),
         };
         Ok(Self {
-            position,
-            mount_type,
-            dst: cell(path),
-            src: src.map(cell),
+            path: &entry.path,
+            origin,
+            kind,
+            dst: cell(&entry.path),
+            src: src.as_deref().map(cell),
         })
     }
 }
 
-/// Render numbered mounts, one per line: position, type, sandbox destination, then
-/// the host source if any. Each column is as wide as its widest cell, so every
-/// source starts at the same offset.
-pub(super) fn render<'a>(mounts: impl IntoIterator<Item = (usize, &'a Entry)>) -> Result<String> {
-    let rows = mounts
-        .into_iter()
-        .map(|(position, entry)| Row::new(position, entry))
-        .collect::<Result<Vec<_>>>()?;
-    let width = |cell: fn(&Row) -> usize| rows.iter().map(cell).max().unwrap_or(0);
-    let position_width = width(|row| row.position.to_string().len());
-    let type_width = width(|row| row.mount_type.to_string().len());
-    let dst_width = width(|row| row.dst.chars().count());
+/// Resolve both saved groups without probing the host or changing application order.
+pub fn from_plan(plan: &LaunchPlan) -> Result<Vec<Row<'_>>> {
+    rows(&plan.root, &plan.mounts.entries, &plan.extra.entries)
+}
 
+/// Automatic entries use the configured root. Explicit sources are host paths.
+/// Stable sorting keeps stacked mounts in application order at each destination.
+pub fn rows<'a>(root: &Path, automatic: &'a [Entry], extra: &'a [Entry]) -> Result<Vec<Row<'a>>> {
+    let mut rows = automatic
+        .iter()
+        .map(|e| Row::new(e, Origin::Automatic, root))
+        .chain(
+            extra
+                .iter()
+                .enumerate()
+                .map(|(index, e)| Row::new(e, Origin::Explicit(index), Path::new("/"))),
+        )
+        .collect::<Result<Vec<_>>>()?;
+    rows.sort_by_key(|row| row.path);
+    Ok(rows)
+}
+
+/// Align the optional source or link target after the widest destination.
+pub fn render(rows: &[Row]) -> Result<String> {
+    let width = |cell: fn(&Row) -> usize| rows.iter().map(cell).max().unwrap_or(0);
+    let position_width = rows.len().to_string().len();
+    let origin_width = width(|row| row.origin.label().len());
+    let type_width = width(|row| row.kind.label().len());
+    let dst_width = width(|row| row.dst.chars().count());
     let mut table = String::new();
-    for Row {
-        position,
-        mount_type,
-        dst,
-        src,
-    } in &rows
-    {
+    for (position, row) in (1..).zip(rows) {
         write!(
             table,
-            "{position:>position_width$}{GAP}{mount_type:<type_width$}{GAP}"
+            "{position:>position_width$}  {:<origin_width$}  {:<type_width$}  ",
+            row.origin.label(),
+            row.kind.label()
         )?;
-        match src {
-            Some(src) => writeln!(table, "{dst:<dst_width$}{GAP}{src}")?,
-            None => writeln!(table, "{dst}")?,
+        match &row.src {
+            Some(src) => writeln!(table, "{:<dst_width$}  {src}", row.dst)?,
+            None => writeln!(table, "{}", row.dst)?,
         }
     }
     Ok(table)
 }
 
-/// Escape control characters such as newlines and tabs, so each mount stays on one
-/// line and its columns stay aligned.
-fn cell(path: &Path) -> String {
+/// Escape controls so each mount stays on one line in either view.
+pub fn cell(path: &Path) -> String {
     let mut cell = String::new();
     for c in path.display().to_string().chars() {
         if c.is_control() {
@@ -88,57 +159,80 @@ fn cell(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::layout::tests::entry;
+    use crate::{command::layout::tests::entry, utils::mounts::EntryKind};
 
     #[test]
-    fn columns_are_as_wide_as_their_widest_cell() -> Result<()> {
-        let mounts = [
-            entry("/home/ada", EntryKind::Tmpfs { mode: None }),
+    fn automatic_entries_follow_launch_resolution_under_alternate_roots() -> Result<()> {
+        let auto = [
+            entry("/a", EntryKind::Directory { overlayable: true }),
+            entry("/b", EntryKind::Directory { overlayable: false }),
+            entry("/c", EntryKind::ParentDirectory),
+            entry("/d", EntryKind::OptionalReadOnlyBind),
             entry(
-                "/home/ada/work/café",
-                EntryKind::Overlay {
-                    src: "/projects/café".into(),
+                "/e",
+                EntryKind::Symlink {
+                    target: "usr/bin".into(),
                 },
             ),
-            entry("/data", EntryKind::Bind { src: "/srv".into() }),
-            entry("/config", EntryKind::ReadOnlyBind { src: "/etc".into() }),
+            entry("/f", EntryKind::File { size: 1024 * 1024 }),
             entry(
-                "/home/ada/notes",
-                EntryKind::CopyFile {
-                    src: "/template".into(),
-                    mode: Some(0o600),
+                "/g",
+                EntryKind::File {
+                    size: 1024 * 1024 + 1,
                 },
             ),
         ];
-        let positions = [1, 2, 3, 9, 10];
+        let rows = rows(Path::new("/image"), &auto, &[])?;
         assert_eq!(
-            render(positions.into_iter().zip(&mounts))?,
-            " 1  tmpfs    /home/ada
- 2  overlay  /home/ada/work/café  /projects/café
- 3  bind     /data                /srv
- 9  ro-bind  /config              /etc
-10  file     /home/ada/notes      /template
+            render(&rows)?,
+            "1  auto  overlay   /a  /image/a
+2  auto  ro-bind   /b  /image/b
+3  auto  dir       /c
+4  auto  ro-bind?  /d  /image/d
+5  auto  symlink   /e  usr/bin
+6  auto  file      /f  /image/f
+7  auto  ro-bind   /g  /image/g
 "
         );
-        assert_eq!(render([])?, "");
+        Ok(())
+    }
+
+    #[test]
+    fn parents_come_first_and_ties_keep_launch_order() -> Result<()> {
+        let auto = [entry("/app", EntryKind::ParentDirectory)];
+        let extra = [
+            entry("/app-x", EntryKind::Tmpfs { mode: None }),
+            entry("/app/café", EntryKind::Bind { src: "/srv".into() }),
+            entry("/app", EntryKind::ReadOnlyBind { src: "/etc".into() }),
+            entry("/app", EntryKind::Tmpfs { mode: None }),
+        ];
+        let rows = rows(Path::new("/image"), &auto, &extra)?;
+        assert_eq!(rows[1].origin, Origin::Explicit(2));
+        assert_eq!(rows[2].origin, Origin::Explicit(3));
+        assert_eq!(rows[4].origin, Origin::Explicit(0));
+        assert_eq!(
+            render(&rows)?,
+            "1  auto      dir      /app
+2  explicit  ro-bind  /app       /etc
+3  explicit  tmpfs    /app
+4  explicit  bind     /app/café  /srv
+5  explicit  tmpfs    /app-x
+"
+        );
+        assert_eq!(render(&[])?, "");
         Ok(())
     }
 
     #[test]
     fn control_characters_in_paths_are_escaped() -> Result<()> {
-        let mount = entry(
+        let mounts = [entry(
             "/a\tb",
             EntryKind::Bind {
                 src: "/c\nd".into(),
             },
-        );
-        assert_eq!(render([(1, &mount)])?, "1  bind  /a\\tb  /c\\nd\n");
+        )];
+        let rows = rows(Path::new("/"), &[], &mounts)?;
+        assert_eq!(render(&rows)?, "1  explicit  bind  /a\\tb  /c\\nd\n");
         Ok(())
-    }
-
-    #[test]
-    fn entries_that_are_not_explicit_mounts_are_refused() {
-        let mount = entry("/dst", EntryKind::ParentDirectory);
-        assert!(render([(1, &mount)]).is_err());
     }
 }

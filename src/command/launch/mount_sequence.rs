@@ -64,7 +64,7 @@ impl HostSession {
 /// One Bubblewrap operation, in the order it must be applied. Host paths are
 /// resolved; the adapter only prepares overlay layers and opens copied files.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Step {
+pub enum Step {
     SetEnv {
         key: String,
         value: OsString,
@@ -192,7 +192,8 @@ fn push_layout<'a>(
     Ok(())
 }
 
-fn entry_step(Entry { path, kind }: &Entry, root: &Path) -> Result<Step> {
+/// Resolve a saved entry identically for the launch sequence and the layout browser.
+pub fn entry_step(Entry { path, kind }: &Entry, root: &Path) -> Result<Step> {
     // Discovered entries use sandbox paths. Explicit sources are already host paths.
     let source = || -> Result<PathBuf> { Ok(root.join(path.strip_prefix("/")?)) };
     Ok(match kind {

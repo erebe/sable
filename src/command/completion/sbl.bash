@@ -85,10 +85,9 @@ _sbl() {
                 *) cmd=launch ;; # 'sbl NAME' is short for 'sbl launch NAME'
             esac
         elif [[ $cmd == layout ]]; then
-            # Name the layout command after its action, for example layout-list for 'layout ls'.
+            # Name the layout command after its action, for example layout-view for 'layout view'.
             case $word in
-                list | ls) cmd=layout-list ;;
-                add) cmd=layout-$word ;;
+                view | add) cmd=layout-$word ;;
                 remove | rm | delete) cmd=layout-remove ;;
             esac
             continue
@@ -121,6 +120,7 @@ _sbl() {
         case $cmd in
             '') opts+=' -p --profile -d --detach -V --version' ;;
             launch) opts+=' -p --profile -d --detach' ;;
+            layout-view) opts+=' --plain' ;;
             diff) opts+=' -f --filter' ;;
             merge) opts+=' -f --filter -F --force -y --yes --unsafe-ignore-lock' ;;
             logs) opts+=' -f --follow -n --lines' ;;
@@ -144,7 +144,7 @@ _sbl() {
             fi
             ;;
         layout)
-            _sbl_add <<<$'list\nls\nadd\nremove\nrm\ndelete'
+            _sbl_add <<<$'view\nadd\nremove\nrm\ndelete'
             ;;
         layout-add | layout-remove)
             case $cmd:$pos in
@@ -156,7 +156,7 @@ _sbl() {
                     ;;
             esac
             ;;
-        layout-list | diff | merge | remove | rm | delete | stop | logs)
+        layout-view | diff | merge | remove | rm | delete | stop | logs)
             ((pos == 0)) && _sbl_add < <(_sbl_sandboxes)
             ;;
         completion)

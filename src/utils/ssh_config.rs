@@ -5,7 +5,14 @@ use anyhow::{Context, Result};
 use rustix::fs::{Access, access};
 use std::path::Path;
 
-/// Discover client drop-ins without exposing files inside the sandbox store.
+/// Discover system-wide OpenSSH client settings for the sandbox.
+///
+/// Distributions and administrators put configuration snippets in `ssh_config.d`,
+/// for example `Host` blocks that set a proxy or identity file for specific hosts.
+/// When `/etc/ssh/ssh_config` contains `Include /etc/ssh/ssh_config.d/*.conf`,
+/// the client reads matching files in lexical order at that point in the config.
+/// Sable copies the snippets into a temporary directory at the same path so the
+/// client can follow the original `Include` without relying on host file ownership.
 pub fn discover(store_root: &Path) -> Result<Layout> {
     config_layout(Path::new("/etc/ssh/ssh_config.d"), store_root)
 }

@@ -12,6 +12,7 @@ mod run;
 pub use config::{load as load_config, load_file as load_config_file, replace as replace_config};
 pub use extra::{append as append_mount, validate as validate_mounts};
 pub use launch_plan::LaunchPlan;
+pub use mount_sequence::{Step, entry_step};
 pub use profile::{Mappings, Mount, Sources};
 
 use anyhow::{Result, ensure};

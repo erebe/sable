@@ -100,7 +100,7 @@ fn profile_option_is_visible_only_in_launch_help() {
     for args in [
         &["--help"][..],
         &["list", "--help"],
-        &["layout", "list", "--help"],
+        &["layout", "view", "--help"],
         &["diff", "--help"],
         &["merge", "--help"],
         &["remove", "--help"],
@@ -108,10 +108,10 @@ fn profile_option_is_visible_only_in_launch_help() {
         &["logs", "--help"],
     ] {
         let help = f.ok(args);
-        assert!(
-            !help.contains("-p") && !help.contains("--profile"),
-            "{help}"
-        );
+        let has_profile = help
+            .split_whitespace()
+            .any(|word| matches!(word.trim_end_matches(','), "-p" | "--profile"));
+        assert!(!has_profile, "{help}");
     }
     let help = f.ok(&["launch", "--help"]);
     assert!(help.contains("-p, --profile <NAME_OR_FILE>"), "{help}");
@@ -1815,7 +1815,7 @@ fn populate_saved_extra(f: &Fixture, entries: &str) -> PathBuf {
 }
 
 #[test]
-fn layout_list_prints_the_saved_explicit_mounts_even_while_busy() {
+fn layout_view_prints_the_saved_explicit_mounts_even_while_busy() {
     let f = Fixture::new();
     populate_saved_extra(
         &f,
@@ -1825,23 +1825,65 @@ fn layout_list_prints_the_saved_explicit_mounts_even_while_busy() {
     );
     let lock = fs::File::create(f.store.join("demo/.lock")).unwrap();
     lock.lock().unwrap();
-    for list in ["list", "ls"] {
+    for args in [
+        &["layout", "view", "demo"][..],
+        &["layout", "view", "demo", "--plain"],
+    ] {
         assert_eq!(
-            f.ok(&["layout", list, "demo"]),
-            "1  ro-bind  /config     /etc
-2  tmpfs    /scratch
-3  overlay  /work/café  /projects/café
+            f.ok(args),
+            "1  explicit  ro-bind  /config     /etc
+2  explicit  tmpfs    /scratch
+3  explicit  overlay  /work/café  /projects/café
 "
         );
     }
     drop(lock);
     assert!(
-        f.err(&["layout", "list", "other"])
+        f.err(&["layout", "view", "other"])
             .contains("no sandbox directory")
     );
-    f.err(&["layout", "list", "../demo"]);
+    f.err(&["layout", "view", "../demo"]);
     fs::remove_file(f.store.join("demo/config.yaml")).unwrap();
-    assert!(f.err(&["layout", "list", "demo"]).contains("config.yaml"));
+    assert!(f.err(&["layout", "view", "demo"]).contains("config.yaml"));
+}
+
+#[test]
+fn layout_view_shows_both_origins_but_only_explicit_mounts_can_be_removed() -> std::io::Result<()> {
+    let f = Fixture::new();
+    f.populate();
+    let config = f.store.join("demo/config.yaml");
+    let saved = "root: /image
+mounts:
+  entries:
+  - {path: /etc, kind: {Directory: {overlayable: true}}}
+  - {path: /bin, kind: {Symlink: {target: usr/bin}}}
+  excluded_roots: []
+profile:
+  entries: [{path: /etc, kind: {Tmpfs: {mode: null}}}]
+  excluded_roots: []
+no_net: false
+no_dbus: false
+env: {}
+";
+    fs::write(&config, saved)?;
+    assert_eq!(
+        f.ok(&["layout", "view", "demo", "--plain"]),
+        "1  auto      symlink  /bin  usr/bin
+2  auto      overlay  /etc  /image/etc
+3  explicit  tmpfs    /etc
+"
+    );
+    assert_eq!(fs::read_to_string(&config)?, saved);
+    f.ok(&["layout", "rm", "demo", "/etc"]);
+    assert!(
+        f.err(&["layout", "rm", "demo", "/etc"])
+            .contains("no explicit mount")
+    );
+    assert_eq!(
+        f.ok(&["layout", "view", "demo"]),
+        "1  auto  symlink  /bin  usr/bin\n2  auto  overlay  /etc  /image/etc\n"
+    );
+    Ok(())
 }
 
 #[test]
@@ -1856,14 +1898,14 @@ fn layout_add_appends_checked_mounts_to_the_saved_config() {
     f.ok(&["layout", "add", "demo", "overlay", host]);
     f.ok(&["layout", "add", "demo", "tmpfs", "/private"]);
     assert_eq!(
-        f.ok(&["layout", "list", "demo"]),
+        f.ok(&["layout", "view", "demo"]),
         // The overlay's destination, the temporary host path, is the widest.
         format!(
-            "1  ro-bind  {:<width$}  {host}
-2  tmpfs    /private
-3  tmpfs    /scratch
-4  file     {:<width$}  {note}
-5  overlay  {host}  {host}
+            "1  explicit  ro-bind  {:<width$}  {host}
+2  explicit  tmpfs    /private
+3  explicit  tmpfs    /scratch
+4  explicit  file     {:<width$}  {note}
+5  explicit  overlay  {host}  {host}
 ",
             "/from-host",
             "/scratch/note",
@@ -1909,9 +1951,11 @@ fn layout_edits_need_the_config_lock_but_not_the_runtime_lock() -> std::io::Resu
     let runtime = fs::File::create(f.store.join("demo/.lock"))?;
     runtime.lock()?;
     f.ok(&add);
-    assert_eq!(f.ok(&["layout", "list", "demo"]), "1  tmpfs  /scratch\n");
+    let expected = "1  explicit  tmpfs  /scratch\n";
+    let view = ["layout", "view", "demo"];
+    assert_eq!(f.ok(&view), expected);
     f.ok(&remove);
-    assert_eq!(f.ok(&["layout", "list", "demo"]), "");
+    assert_eq!(f.ok(&view), "");
     drop(runtime);
 
     f.ok(&add);
@@ -1920,7 +1964,7 @@ fn layout_edits_need_the_config_lock_but_not_the_runtime_lock() -> std::io::Resu
     for args in [&add[..], &remove, &["rm", "demo"]] {
         assert!(f.err(args).contains("busy"), "{args:?}");
     }
-    assert_eq!(f.ok(&["layout", "list", "demo"]), "1  tmpfs  /scratch\n");
+    assert_eq!(f.ok(&view), expected);
     drop(edit);
     f.ok(&["rm", "demo"]);
     Ok(())
@@ -1953,8 +1997,8 @@ fn layout_remove_drops_one_mount_even_when_its_source_is_gone() {
 
     f.ok(&["layout", "rm", "demo", "/gone"]);
     assert_eq!(
-        f.ok(&["layout", "list", "demo"]),
-        "1  ro-bind  /config   /etc\n2  tmpfs    /scratch\n"
+        f.ok(&["layout", "view", "demo"]),
+        "1  explicit  ro-bind  /config   /etc\n2  explicit  tmpfs    /scratch\n"
     );
     // The saved mount order is unchanged.
     let saved = fs::read_to_string(&config).unwrap();
@@ -1964,7 +2008,7 @@ fn layout_remove_drops_one_mount_even_when_its_source_is_gone() {
     );
     f.ok(&["layout", "remove", "demo", "/config"]);
     f.ok(&["layout", "delete", "demo", "/scratch"]);
-    assert_eq!(f.ok(&["layout", "list", "demo"]), "");
+    assert_eq!(f.ok(&["layout", "view", "demo"]), "");
     assert!(
         fs::read_to_string(&config)
             .unwrap()
@@ -1983,8 +2027,8 @@ fn layout_remove_only_drops_the_last_mount_at_the_exact_destination() {
     );
     f.ok(&["layout", "rm", "demo", "/data"]);
     assert_eq!(
-        f.ok(&["layout", "list", "demo"]),
-        "1  bind   /data      /original\n2  tmpfs  /data/sub\n"
+        f.ok(&["layout", "view", "demo"]),
+        "1  explicit  bind   /data      /original\n2  explicit  tmpfs  /data/sub\n"
     );
 }
 
@@ -2010,7 +2054,7 @@ fn layout_add_refuses_a_mount_an_automatic_overlay_shares_layers_with() {
     let err = f.err(&["layout", "add", "demo", "ro-bind", &app]);
     assert!(err.contains("share overlay layers"), "{err}");
     f.ok(&["layout", "add", "demo", "ro-bind", host, "/mnt"]);
-    assert_eq!(f.ok(&["layout", "list", "demo"]).lines().count(), 2);
+    assert_eq!(f.ok(&["layout", "view", "demo"]).lines().count(), 3);
 }
 
 #[test]
