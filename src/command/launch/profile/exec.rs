@@ -1,6 +1,7 @@
 //! Deserialize the default program a profile launches when none is given on the command line.
 
-use anyhow::{Result, ensure};
+use crate::command::argv::Argv;
+use anyhow::Result;
 use serde::Deserialize;
 
 /// A string names a single program. A list holds the program followed by its arguments.
@@ -17,7 +18,7 @@ enum Command {
 
 #[derive(Debug, Deserialize)]
 #[serde(try_from = "Command")]
-pub struct Exec(pub Vec<String>);
+pub struct Exec(pub Argv);
 
 impl TryFrom<Command> for Exec {
     type Error = anyhow::Error;
@@ -27,15 +28,7 @@ impl TryFrom<Command> for Exec {
             Command::Program(program) => vec![program],
             Command::Argv(argv) => argv,
         };
-        ensure!(
-            argv.first().is_some_and(|program| !program.is_empty()),
-            "exec must name a program"
-        );
-        ensure!(
-            !argv.iter().any(|arg| arg.contains('\0')),
-            "exec contains a NUL byte"
-        );
-        Ok(Self(argv))
+        Argv::new("exec", argv).map(Self)
     }
 }
 
@@ -50,7 +43,11 @@ mod tests {
             ("'/opt/my editor'", &["/opt/my editor"]),
             ("[bash, -l]", &["bash", "-l"]),
         ] {
-            assert_eq!(serde_saphyr::from_str::<Exec>(yaml)?.0, expected, "{yaml}");
+            assert_eq!(
+                serde_saphyr::from_str::<Exec>(yaml)?.0.into_vec(),
+                expected,
+                "{yaml}"
+            );
         }
         for invalid in ["''", "[]", "['', -l]", "{a: b}"] {
             assert!(

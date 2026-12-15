@@ -1,5 +1,6 @@
 //! Dispatch CLI commands against the selected sandbox store.
 
+mod argv;
 mod completion;
 mod diff;
 mod hooks;

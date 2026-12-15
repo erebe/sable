@@ -196,7 +196,7 @@ layout:
         let (selected, profile) = resolve(&args)?.unwrap();
         assert_eq!(selected, file);
         assert_eq!(profile.ch_dir, Some(home.path().join("work")));
-        assert_eq!(profile.exec.unwrap().0, ["bash", "-l"]);
+        assert_eq!(profile.exec.unwrap().0.into_vec(), ["bash", "-l"]);
         assert_eq!(profile.layout.auto.root, home.path().canonicalize()?);
         let [
             Mount::Tmpfs { dst: tmpfs },

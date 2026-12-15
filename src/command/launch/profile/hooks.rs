@@ -20,7 +20,8 @@ pub struct Hooks {
 
 impl From<Hooks> for hooks::Hooks {
     fn from(profile: Hooks) -> Self {
-        let argv = |commands: Vec<Exec>| commands.into_iter().map(|exec| exec.0).collect();
+        let argv =
+            |commands: Vec<Exec>| commands.into_iter().map(|exec| exec.0.into_vec()).collect();
         Self {
             post_launch: argv(profile.post_launch),
             post_stop: argv(profile.post_stop),

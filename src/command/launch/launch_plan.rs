@@ -103,7 +103,7 @@ impl LaunchPlan {
             no_dbus: profile.no_dbus,
             env: profile.env.0,
             ch_dir: profile.ch_dir,
-            exec: profile.exec.map(|exec| exec.0),
+            exec: profile.exec.map(|exec| exec.0.into_vec()),
             hooks: profile.hooks.into(),
         })
     }
