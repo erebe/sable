@@ -243,13 +243,13 @@ During development, the `config.yaml` format may change. If a saved layout is in
 
 ### Change the mounts of a sandbox
 
-`sbl layout list NAME` (or `sbl layout ls NAME`) prints the explicit mounts saved from `layout.extra`, in the order Sable applies them. Each line holds the position, the mount type, the destination in the sandbox and, except for `tmpfs`, the host source, separated by tabs. It reads the saved config without the sandbox lock, so it also works while the sandbox runs. Automatic and session mounts are not listed.
+`sbl layout list NAME` (or `sbl layout ls NAME`) prints the explicit mounts saved from `layout.extra`, in the order Sable applies them. Each line holds the position, the mount type, the destination in the sandbox and, except for `tmpfs`, the host source, in aligned columns. Control characters in paths, such as tabs or newlines, are printed escaped (`\t`, `\n`). It reads the saved config without the sandbox lock, so it also works while the sandbox runs. Automatic and session mounts are not listed.
 
 ```console
 $ sbl layout list demo
-1	tmpfs	/home/erebe
-2	overlay	/home/erebe/current/toto	/home/erebe/toto
-3	ro-bind	/home/erebe/.config	/home/erebe/.config
+1  tmpfs    /home/erebe
+2  overlay  /home/erebe/current/toto  /home/erebe/toto
+3  ro-bind  /home/erebe/.config       /home/erebe/.config
 ```
 
 `sbl layout add NAME TYPE PATH [DST]` appends a mount after the existing ones, like a new last entry of `layout.extra`. `TYPE` is one of the `layout.extra` types: `tmpfs`, `overlay`, `bind`, `ro-bind` or `file`. `PATH` is the host source, or the sandbox destination for `tmpfs`, and `DST` defaults to the source path. Both must be absolute paths without `..`. The `user` picker and `xdg` lists are only available in profiles.

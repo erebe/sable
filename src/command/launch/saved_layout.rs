@@ -12,6 +12,7 @@ use std::{
 use super::{
     config, extra,
     launch_plan::LaunchPlan,
+    mount_table,
     profile::{Mappings, Mount, Sources},
 };
 use crate::{
@@ -35,9 +36,8 @@ pub(super) fn run(store: &Store, command: LayoutCommand) -> Result<()> {
 
 fn list(store: &Store, name: &str) -> Result<()> {
     let plan = config::load_file(&store.inspect_config(name)?)?;
-    for (index, entry) in plan.extra.entries.iter().enumerate() {
-        println!("{}", describe(index + 1, entry)?);
-    }
+    let numbered = (1..).zip(&plan.extra.entries);
+    print!("{}", mount_table::render(numbered)?);
     Ok(())
 }
 
@@ -131,24 +131,6 @@ fn check_automatic_overlays(plan: &LaunchPlan) -> Result<()> {
     Ok(())
 }
 
-/// One tab-separated line: position, type, destination, then the source if any.
-fn describe(position: usize, Entry { path, kind }: &Entry) -> Result<String> {
-    let (mount_type, src): (_, Option<&Path>) = match kind {
-        EntryKind::Tmpfs { .. } => (MountType::Tmpfs, None),
-        EntryKind::Overlay { src } => (MountType::Overlay, Some(src)),
-        EntryKind::Bind { src } => (MountType::Bind, Some(src)),
-        EntryKind::ReadOnlyBind { src } => (MountType::RoBind, Some(src)),
-        EntryKind::CopyFile { src, .. } => (MountType::File, Some(src)),
-        _ => bail!("unexpected profile entry at {}", path.display()),
-    };
-    let mut line = format!("{position}\t{mount_type}\t{}", path.display());
-    if let Some(src) = src {
-        line.push('\t');
-        line.push_str(&src.display().to_string());
-    }
-    Ok(line)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,40 +141,6 @@ mod tests {
             path: path.into(),
             kind,
         }
-    }
-
-    #[test]
-    fn each_mount_is_described_with_its_profile_type_and_source() -> Result<()> {
-        for (position, kind, expected) in [
-            (1, EntryKind::Tmpfs { mode: None }, "1\ttmpfs\t/dst"),
-            (
-                2,
-                EntryKind::Overlay { src: "/src".into() },
-                "2\toverlay\t/dst\t/src",
-            ),
-            (
-                3,
-                EntryKind::Bind { src: "/src".into() },
-                "3\tbind\t/dst\t/src",
-            ),
-            (
-                4,
-                EntryKind::ReadOnlyBind { src: "/src".into() },
-                "4\tro-bind\t/dst\t/src",
-            ),
-            (
-                5,
-                EntryKind::CopyFile {
-                    src: "/src".into(),
-                    mode: Some(0o600),
-                },
-                "5\tfile\t/dst\t/src",
-            ),
-        ] {
-            assert_eq!(describe(position, &entry("/dst", kind))?, expected);
-        }
-        assert!(describe(1, &entry("/dst", EntryKind::ParentDirectory)).is_err());
-        Ok(())
     }
 
     #[test]

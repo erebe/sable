@@ -140,8 +140,8 @@ source the file from ~/.bashrc, or add: source <(sbl completion bash --print)"
 pub enum LayoutCommand {
     /// Print the explicit mounts in the order they are applied
     ///
-    /// Each line holds the position, type, sandbox destination and host source, separated
-    /// by tabs. Works while the sandbox runs. Automatic and session mounts are not listed.
+    /// Each line holds the position, type, sandbox destination and host source, in aligned
+    /// columns. Works while the sandbox runs. Automatic and session mounts are not listed.
     #[command(visible_alias = "ls")]
     List {
         #[arg(value_parser = name)]
@@ -199,7 +199,8 @@ pub enum MountType {
 impl fmt::Display for MountType {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let value = self.to_possible_value().expect("no mount type is skipped");
-        f.write_str(value.get_name())
+        // pad, unlike write_str, honors the width of aligned tables.
+        f.pad(value.get_name())
     }
 }
 

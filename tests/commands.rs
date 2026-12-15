@@ -1828,7 +1828,10 @@ fn layout_list_prints_the_saved_explicit_mounts_even_while_busy() {
     for list in ["list", "ls"] {
         assert_eq!(
             f.ok(&["layout", list, "demo"]),
-            "1\ttmpfs\t/scratch\n2\toverlay\t/work/café\t/projects/café\n3\tro-bind\t/config\t/etc\n"
+            "1  tmpfs    /scratch
+2  overlay  /work/café  /projects/café
+3  ro-bind  /config     /etc
+"
         );
     }
     drop(lock);
@@ -1854,9 +1857,17 @@ fn layout_add_appends_checked_mounts_to_the_saved_config() {
     f.ok(&["layout", "add", "demo", "tmpfs", "/private"]);
     assert_eq!(
         f.ok(&["layout", "list", "demo"]),
+        // The overlay's destination, the temporary host path, is the widest.
         format!(
-            "1\ttmpfs\t/scratch\n2\tro-bind\t/from-host\t{host}\n3\tfile\t/scratch/note\t{note}\n\
-             4\toverlay\t{host}\t{host}\n5\ttmpfs\t/private\n"
+            "1  tmpfs    /scratch
+2  ro-bind  {:<width$}  {host}
+3  file     {:<width$}  {note}
+4  overlay  {host}  {host}
+5  tmpfs    /private
+",
+            "/from-host",
+            "/scratch/note",
+            width = host.chars().count()
         )
     );
 
@@ -1921,7 +1932,7 @@ fn layout_remove_drops_one_mount_even_when_its_source_is_gone() {
     f.ok(&["layout", "rm", "demo", "2"]);
     assert_eq!(
         f.ok(&["layout", "list", "demo"]),
-        "1\ttmpfs\t/scratch\n2\tro-bind\t/config\t/etc\n"
+        "1  tmpfs    /scratch\n2  ro-bind  /config   /etc\n"
     );
     for remove in ["remove", "delete"] {
         f.ok(&["layout", remove, "demo", "1"]);
