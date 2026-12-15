@@ -45,7 +45,7 @@ pub struct LaunchPlan {
 
 impl LaunchPlan {
     pub fn prepare_sandbox(store: &Store, args: &Launch) -> Result<(Sandbox, Self)> {
-        if store.root.join(&args.name).try_exists()? {
+        if store.contains(&args.name)? {
             Self::load_existing_sandbox(store, args)
         } else {
             Self::create_new_sandbox(store, args)

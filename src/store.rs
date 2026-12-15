@@ -95,10 +95,20 @@ impl Store {
         Ok(())
     }
 
+    /// The named sandbox's directory, whether or not it exists.
+    pub fn sandbox_dir(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+
+    /// Whether a sandbox, possibly damaged, already uses this name.
+    pub fn contains(&self, name: &str) -> Result<bool> {
+        Ok(self.sandbox_dir(name).try_exists()?)
+    }
+
     /// A live diff may read a running sandbox without acquiring its lock.
     pub fn inspect_upper(&self, name: &str) -> Result<PathBuf> {
         self.check()?;
-        let path = self.root.join(name);
+        let path = self.sandbox_dir(name);
         check_sandbox(&path)?;
         check_layers(&path, false)?;
         Ok(path.join(UPPER))
@@ -129,7 +139,7 @@ impl Store {
                 })?;
         }
         self.check()?;
-        let path = self.root.join(name);
+        let path = self.sandbox_dir(name);
         if create {
             DirBuilder::new().mode(0o700).create(&path)?;
         }
