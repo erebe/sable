@@ -42,6 +42,7 @@ mod tests {
             ("nvim", &["nvim"][..]),
             ("'/opt/my editor'", &["/opt/my editor"]),
             ("[bash, -l]", &["bash", "-l"]),
+            ("[printf, '']", &["printf", ""]),
         ] {
             assert_eq!(
                 serde_saphyr::from_str::<Exec>(yaml)?.0.into_vec(),
@@ -49,7 +50,7 @@ mod tests {
                 "{yaml}"
             );
         }
-        for invalid in ["''", "[]", "['', -l]", "{a: b}"] {
+        for invalid in ["''", "[]", "['', -l]", "{a: b}", r#"[sh, "a\0b"]"#] {
             assert!(
                 serde_saphyr::from_str::<Exec>(invalid).is_err(),
                 "{invalid}"

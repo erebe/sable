@@ -482,6 +482,37 @@ fn remove_runs_the_saved_post_delete_hook_after_deleting_the_sandbox() {
 }
 
 #[test]
+fn invalid_saved_hook_blocks_reopen_but_not_removal() {
+    let f = Fixture::new();
+    populate_saved(&f, None);
+    let marker = f.dir.path().join("ran");
+    let path = f.store.join("demo/config.yaml");
+    let mut config = fs::read_to_string(&path).unwrap();
+    config.push_str(&format!(
+        "hooks:\n  post_delete: [[touch, '{}'], []]\n",
+        marker.display()
+    ));
+    fs::write(&path, &config).unwrap();
+
+    let error = f.err(&["demo", "true"]);
+    assert!(
+        error.contains("saved command must name a program"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), config);
+
+    let output = f.command().args(["rm", "demo"]).output().unwrap();
+    let warning = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{warning}");
+    assert!(
+        warning.contains("Not running the post_delete hook"),
+        "{warning}"
+    );
+    assert!(!marker.exists());
+    assert!(!f.store.join("demo").exists());
+}
+
+#[test]
 fn remove_reports_a_failing_hook_command_and_runs_the_next_ones() {
     let f = Fixture::new();
     f.populate();
@@ -1117,6 +1148,18 @@ fn merged_runtime_layout_preserves_desktop_access_and_hides_bus_on_request() {
     }
     fixture.ok(&["rm", "runtime"]);
     fixture.ok(&["rm", "restricted"]);
+}
+
+#[test]
+fn a_program_override_does_not_bypass_invalid_saved_exec() {
+    let f = Fixture::new();
+    populate_saved(&f, Some(""));
+    let error = f.err(&["demo", "true"]);
+    assert!(error.contains("config.yaml"), "{error}");
+    assert!(
+        error.contains("saved command must name a program"),
+        "{error}"
+    );
 }
 
 #[test]

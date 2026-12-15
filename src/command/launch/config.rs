@@ -334,6 +334,31 @@ hooks:
     }
 
     #[test]
+    fn saved_commands_require_a_program_but_allow_empty_arguments() -> Result<()> {
+        let saved: SavedCommand = serde_saphyr::from_str("['my program', '']")?;
+        assert_eq!(saved.0.as_slice(), ["my program", ""]);
+        for invalid in ["sh", "[]", "['', x]", r#"["sh\0"]"#, r#"[sh, "a\0b"]"#] {
+            assert!(
+                serde_saphyr::from_str::<SavedCommand>(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_hooks_are_valid_but_empty_commands_are_not() -> Result<()> {
+        for event in ["post_launch", "post_stop", "post_delete"] {
+            serde_saphyr::from_str::<HookList>(&format!("{event}: []"))?;
+            for invalid in ["[[]]", "[['']]", r#"[[sh, "a\0b"]]"#] {
+                let yaml = format!("{event}: {invalid}");
+                assert!(serde_saphyr::from_str::<HookList>(&yaml).is_err(), "{yaml}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn configs_saved_before_ch_dir_and_exec_still_load() -> Result<()> {
         let empty = "{entries: [], excluded_roots: []}";
         let yaml = format!(

@@ -159,6 +159,7 @@ mod tests {
         );
         assert_eq!(creation_exec(&[], profile.clone())?, profile);
         assert_eq!(creation_exec(&[], None)?, None);
+        assert!(creation_exec(&[OsString::new()], profile.clone()).is_err());
         let invalid = [OsString::from_vec(vec![0xff])];
         assert_eq!(creation_exec(&invalid, profile.clone())?, profile);
         Ok(())
