@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{mount_sequence::Step, run};
+use super::{run, step::Step};
 use crate::{
     store::Sandbox,
     utils::{
@@ -117,7 +117,7 @@ impl HostSystem {
                     target,
                     link: path.into(),
                 }),
-                Err(_) if path.is_dir() => top_level.push(read_only(path)),
+                Err(_) if path.is_dir() => top_level.push(Step::read_only(path)),
                 Err(_) => {}
             }
         }
@@ -180,8 +180,8 @@ pub(super) fn remove_storage(sandbox: &Sandbox) -> Result<()> {
     }];
     steps.extend(host.top_level);
     steps.extend([
-        read_only("/usr"),
-        bind(Bind::ReadWrite, &dirs.root, Path::new("/containers")),
+        Step::read_only("/usr"),
+        Step::bind(Bind::ReadWrite, &dirs.root, Path::new("/containers")),
     ]);
     let bwrap = isolated_bwrap(sandbox, steps)?;
     let mut output = tempfile::tempfile().context("creating a temporary log")?;
@@ -356,27 +356,27 @@ fn steps(dirs: &Dirs, (uid, gid): (u32, u32), host: &HostSystem) -> Vec<Step> {
         path: path.into(),
         mode: None,
     }));
-    steps.push(read_only("/usr"));
+    steps.push(Step::read_only("/usr"));
     steps.extend(host.top_level.iter().cloned());
-    steps.push(read_only("/etc"));
+    steps.push(Step::read_only("/etc"));
     // The namespace is already mapped. Podman must not try newuidmap again.
     steps.extend(host.subids.iter().map(|path| Step::ReadOnlyData {
         data: String::new(),
         dst: path.clone(),
     }));
     // Podman reads the cgroup mode from /sys.
-    steps.push(read_only("/sys"));
+    steps.push(Step::read_only("/sys"));
     if host.tun {
         // pasta creates the containers' network with a tap device.
-        steps.push(bind(Bind::Device, Path::new(TUN), Path::new(TUN)));
+        steps.push(Step::bind(Bind::Device, Path::new(TUN), Path::new(TUN)));
     }
     if let Some(dns) = &host.dns {
-        steps.push(read_only(dns));
+        steps.push(Step::read_only(dns));
     }
     steps.extend([
-        bind(Bind::ReadWrite, &dirs.storage, Path::new(STORAGE)),
-        bind(Bind::ReadWrite, &dirs.home, Path::new("/root")),
-        bind(Bind::ReadWrite, &dirs.api, Path::new(SOCKET_DIR)),
+        Step::bind(Bind::ReadWrite, &dirs.storage, Path::new(STORAGE)),
+        Step::bind(Bind::ReadWrite, &dirs.home, Path::new("/root")),
+        Step::bind(Bind::ReadWrite, &dirs.api, Path::new(SOCKET_DIR)),
         Step::ReadOnlyData {
             data: format!(
                 "[storage]\ndriver = \"overlay\"\ngraphroot = \"{STORAGE}\"\nrunroot = \"/run/containers\"\n"
@@ -385,19 +385,6 @@ fn steps(dirs: &Dirs, (uid, gid): (u32, u32), host: &HostSystem) -> Vec<Step> {
         },
     ]);
     steps
-}
-
-fn bind(kind: Bind, src: &Path, dst: &Path) -> Step {
-    Step::Bind {
-        kind,
-        src: src.to_owned(),
-        dst: dst.to_owned(),
-    }
-}
-
-fn read_only(path: impl AsRef<Path>) -> Step {
-    let path = path.as_ref();
-    bind(Bind::ReadOnly, path, path)
 }
 
 #[cfg(test)]
@@ -442,7 +429,7 @@ mod tests {
                 data: String::new(),
                 dst: "/etc/subuid".into(),
             },
-            bind(
+            Step::bind(
                 Bind::ReadWrite,
                 Path::new("/store/demo/containers/api"),
                 Path::new(SOCKET_DIR),

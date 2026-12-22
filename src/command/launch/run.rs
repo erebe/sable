@@ -5,8 +5,9 @@ use std::os::unix::process::ExitStatusExt;
 
 use super::{
     launch_plan::LaunchPlan,
-    mount_sequence::{self, HostSession, Identity, Step},
+    mount_sequence::{self, HostSession, Identity},
     podman_service,
+    step::Step,
 };
 use crate::{
     cli::Launch,

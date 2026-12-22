@@ -11,17 +11,18 @@ use std::{
     path::{self, Path, PathBuf},
 };
 
-use super::{launch_plan::LaunchPlan, layout_file, podman_service};
+use super::{
+    launch_plan::LaunchPlan,
+    layout_file, podman_service,
+    step::{Step, entry_step},
+};
 use crate::command::argv::Argv;
 use crate::utils::{
     bwrap::Bind,
     dns_resolver, gpu,
-    mounts::{Entry, EntryKind, Layout},
+    mounts::{Entry, Layout},
     ssh_config, subids, xdg_runtime_dir,
 };
-
-/// Discovered files up to this size are copied in rather than bound.
-const MAX_COPIED_FILE_SIZE: u64 = 1024 * 1024;
 
 /// What the current host session offers to this launch. Probed once, before
 /// anything is mounted, so the order of the launch does not depend on the host.
@@ -62,48 +63,6 @@ impl HostSession {
             cwd,
         })
     }
-}
-
-/// One Bubblewrap operation, in the order it must be applied. Host paths are
-/// resolved; the adapter only prepares overlay layers and opens copied files.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Step {
-    SetEnv {
-        key: String,
-        value: OsString,
-    },
-    ProcAndDev,
-    Tmpfs {
-        path: PathBuf,
-        mode: Option<u32>,
-    },
-    Bind {
-        kind: Bind,
-        src: PathBuf,
-        dst: PathBuf,
-    },
-    Dir(PathBuf),
-    Symlink {
-        target: PathBuf,
-        link: PathBuf,
-    },
-    CopyFile {
-        src: PathBuf,
-        dst: PathBuf,
-        mode: Option<u32>,
-    },
-    /// A copy-on-write view of a host directory, backed by the sandbox's layers.
-    Overlay {
-        src: PathBuf,
-        dst: PathBuf,
-    },
-    /// A read-only file holding `data`, kept only in memory.
-    ReadOnlyData {
-        data: String,
-        dst: PathBuf,
-    },
-    UnshareNetwork,
-    Chdir(PathBuf),
 }
 
 /// The sandbox the steps are assembled for, as its program sees it.
@@ -148,7 +107,7 @@ pub(super) fn assemble(
     let private_run_mounted = steps.len();
     if let Some(api) = sandbox.containers_api {
         // Read-only, so the program can use the socket but not replace it.
-        steps.push(bind(
+        steps.push(Step::bind(
             Bind::ReadOnly,
             api,
             Path::new(podman_service::SOCKET_DIR),
@@ -169,7 +128,7 @@ pub(super) fn assemble(
 
     let hidden = |path: &Path| plan.extra.excludes(path);
     if !hidden(Path::new("/sys")) {
-        steps.push(read_only("/sys"));
+        steps.push(Step::read_only("/sys"));
     }
     push_layout(&mut steps, &plan.mounts.entries, &plan.root)?;
     // Session discovery must not restore paths hidden by the profile.
@@ -177,11 +136,11 @@ pub(super) fn assemble(
     push_layout(&mut steps, session_entries, Path::new("/"))?;
     // Bubblewrap's private /dev lacks GPU nodes. Device binds allow hardware rendering.
     if let Some(path) = session.gpu.as_deref().filter(|path| !hidden(path)) {
-        steps.push(bind(Bind::Device, path, path));
+        steps.push(Step::bind(Bind::Device, path, path));
     }
     // The private /run hides both the resolv.conf symlink target and the nss-resolve socket.
     if let Some(path) = session.dns.as_deref().filter(|path| !hidden(path)) {
-        steps.push(read_only(path));
+        steps.push(Step::read_only(path));
     }
     // no_new_privs disables the setuid newuidmap and newgidmap, so listing no
     // ranges lets tools fall back to a single ID mapping. Before profile
@@ -253,60 +212,6 @@ fn push_layout<'a>(
     Ok(())
 }
 
-/// Resolve a saved entry identically for the launch sequence and the layout browser.
-pub fn entry_step(Entry { path, kind }: &Entry, root: &Path) -> Result<Step> {
-    // Discovered entries use sandbox paths. Explicit sources are already host paths.
-    let source = || -> Result<PathBuf> { Ok(root.join(path.strip_prefix("/")?)) };
-    Ok(match kind {
-        EntryKind::Bind { src } => bind(Bind::ReadWrite, src, path),
-        EntryKind::Overlay { src } => Step::Overlay {
-            src: src.clone(),
-            dst: path.clone(),
-        },
-        EntryKind::Tmpfs { mode } => Step::Tmpfs {
-            path: path.clone(),
-            mode: *mode,
-        },
-        EntryKind::CopyFile { src, mode } => Step::CopyFile {
-            src: src.clone(),
-            dst: path.clone(),
-            mode: *mode,
-        },
-        EntryKind::Symlink { target } => Step::Symlink {
-            target: target.clone(),
-            link: path.clone(),
-        },
-        EntryKind::File { size } if *size <= MAX_COPIED_FILE_SIZE => Step::CopyFile {
-            src: source()?,
-            dst: path.clone(),
-            mode: None,
-        },
-        EntryKind::ReadOnlyBind { src } => bind(Bind::ReadOnly, src, path),
-        EntryKind::File { .. } | EntryKind::Directory { overlayable: false } => {
-            bind(Bind::ReadOnly, &source()?, path)
-        }
-        EntryKind::OptionalReadOnlyBind => bind(Bind::TryReadOnly, &source()?, path),
-        EntryKind::ParentDirectory => Step::Dir(path.clone()),
-        EntryKind::Directory { overlayable: true } => Step::Overlay {
-            src: source()?,
-            dst: path.clone(),
-        },
-    })
-}
-
-fn bind(kind: Bind, src: &Path, dst: &Path) -> Step {
-    Step::Bind {
-        kind,
-        src: src.to_owned(),
-        dst: dst.to_owned(),
-    }
-}
-
-fn read_only(path: impl AsRef<Path>) -> Step {
-    let path = path.as_ref();
-    bind(Bind::ReadOnly, path, path)
-}
-
 /// Translate the host working directory to the sandbox's `/`. Paths outside
 /// the selected root have no equivalent inside, so start at `/` instead.
 fn sandbox_working_dir(cwd: &Path, root: &Path, extra: &Layout) -> Option<PathBuf> {
@@ -332,7 +237,10 @@ fn sandbox_working_dir(cwd: &Path, root: &Path, extra: &Layout) -> Option<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::hooks::Hooks;
+    use crate::{
+        command::{hooks::Hooks, launch::step::MAX_COPIED_FILE_SIZE},
+        utils::mounts::EntryKind,
+    };
     use std::collections::BTreeMap;
 
     fn entry(path: &str, kind: EntryKind) -> Entry {
@@ -448,11 +356,11 @@ mod tests {
                 Step::ProcAndDev,
                 tmpfs("/tmp", None),
                 tmpfs("/run", None),
-                read_only("/sys"),
+                Step::read_only("/sys"),
                 Step::Dir("/home".into()),
                 tmpfs("/run/user/1000", Some(0o700)),
-                bind(Bind::Device, Path::new("/dev/dri"), Path::new("/dev/dri")),
-                read_only("/run/systemd/resolve"),
+                Step::bind(Bind::Device, Path::new("/dev/dri"), Path::new("/dev/dri")),
+                Step::read_only("/run/systemd/resolve"),
                 empty_file("/etc/subuid"),
                 empty_file("/etc/subgid"),
                 tmpfs("/home/ada", None),
@@ -533,7 +441,7 @@ mod tests {
         assert_eq!(
             added,
             [
-                bind(
+                Step::bind(
                     Bind::ReadOnly,
                     Path::new("/store/demo/containers/api"),
                     Path::new("/run/sable/containers")
@@ -607,7 +515,7 @@ mod tests {
         let steps = assemble(&plan, &session, &sandbox())?;
         let position = |step: &Step| steps.iter().position(|s| s == step);
         let mask = position(&empty_file("/etc/subuid")).expect("/etc/subuid is masked");
-        let dns = position(&read_only("/run/systemd/resolve")).expect("DNS is mounted");
+        let dns = position(&Step::read_only("/run/systemd/resolve")).expect("DNS is mounted");
         let explicit = position(&entry_step(&restored(), Path::new("/"))?)
             .expect("the explicit mount is applied");
         assert!(dns < mask && mask < explicit, "{steps:?}");
@@ -652,7 +560,7 @@ mod tests {
         let steps = assemble(&plan, &session, &sandbox())?;
         let mounts = steps
             .iter()
-            .skip_while(|step| **step != read_only("/sys"))
+            .skip_while(|step| **step != Step::read_only("/sys"))
             .skip(1)
             .collect::<Vec<_>>();
         assert_eq!(
@@ -667,13 +575,13 @@ mod tests {
                     dst: "/etc/hosts".into(),
                     mode: None
                 },
-                &bind(
+                &Step::bind(
                     Bind::ReadOnly,
                     Path::new("/rootfs/var/big"),
                     Path::new("/var/big")
                 ),
-                &bind(Bind::ReadOnly, Path::new("/rootfs/nfs"), Path::new("/nfs")),
-                &bind(
+                &Step::bind(Bind::ReadOnly, Path::new("/rootfs/nfs"), Path::new("/nfs")),
+                &Step::bind(
                     Bind::TryReadOnly,
                     Path::new("/rootfs/root"),
                     Path::new("/root")
@@ -682,7 +590,7 @@ mod tests {
                     target: "usr/bin".into(),
                     link: "/bin".into()
                 },
-                &bind(Bind::ReadWrite, Path::new("/srv"), Path::new("/data")),
+                &Step::bind(Bind::ReadWrite, Path::new("/srv"), Path::new("/data")),
             ]
         );
         Ok(())

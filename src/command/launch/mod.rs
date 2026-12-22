@@ -10,12 +10,13 @@ mod podman_service;
 mod profile;
 mod run;
 mod service;
+mod step;
 
 pub use config::{load as load_config, load_file as load_config_file, replace as replace_config};
 pub use extra::{append as append_mount, validate as validate_mounts};
 pub use launch_plan::LaunchPlan;
-pub use mount_sequence::{Step, entry_step};
 pub use profile::{Mappings, Mount, Sources};
+pub use step::{Step, entry_step};
 
 use anyhow::{Result, ensure};
 use std::path::{Component, Path};

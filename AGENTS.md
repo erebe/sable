@@ -22,6 +22,7 @@ cargo test
   - `profile/`: user-facing profile YAML (`$XDG_CONFIG_HOME/sable/profile.d/*.yaml`). Deserialization and normalization only.
   - `launch_plan.rs`: turns a profile into a `LaunchPlan`, or reloads it on reopen.
   - `config.rs`: owns the on-disk `config.yaml` format, kept separate from profile types.
+  - `step.rs`: the `Step` vocabulary of Bubblewrap operations, and `entry_step`, which resolves a saved entry into one.
   - `mount_sequence.rs`: probes the host session and assembles the plan and session into ordered Bubblewrap steps, without touching the host. Mount-order rules and their unit tests live here.
   - `layout_file.rs`: renders the assembled steps as the read-only `$SANDBOX_LAYOUT` file that `expose_layout` adds inside the sandbox.
   - `run.rs`: applies the steps to the `bwrap` command, runs it and fires the launch hooks.

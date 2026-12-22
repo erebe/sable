@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::mount_sequence::Step;
+use super::step::Step;
 use crate::utils::{bwrap::Bind, display::one_line};
 
 /// Where the description appears inside the sandbox. The private `/run` tmpfs
