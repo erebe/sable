@@ -1,5 +1,7 @@
 //! Translate sandbox operations to ordered Bubblewrap arguments and run the child.
 
+mod stop_signals;
+
 use anyhow::{Context, Result, ensure};
 use rustix::{
     fs::{MemfdFlags, memfd_create},
@@ -18,7 +20,8 @@ use std::{
     process::{Child, Command, ExitStatus, Stdio},
 };
 
-use super::{id_ranges::IdRanges, stop_signals::StopSignals};
+use super::id_ranges::IdRanges;
+use stop_signals::StopSignals;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bind {

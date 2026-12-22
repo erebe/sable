@@ -152,7 +152,7 @@ The list tracks the service from startup (`running` for foreground, `detached` f
 
 ### Stop signals
 
-Bubblewrap does not forward signals, and its PID namespace init ignores them. If the worker simply exited, `--die-with-parent` would kill the sandbox. Instead, [`stop_signals`](../src/utils/stop_signals.rs) catches SIGTERM, SIGINT, SIGHUP and SIGQUIT before Bubblewrap starts. Bubblewrap reports the init's host PID and namespace inode on `--json-status-fd`. The worker opens pidfds for the init and its first child (the program), checks their PID namespace to avoid signalling recycled PIDs and forwards caught signals to the program. It keeps the lock until the init and all sandboxed processes exit.
+Bubblewrap does not forward signals, and its PID namespace init ignores them. If the worker simply exited, `--die-with-parent` would kill the sandbox. Instead, [`stop_signals`](../src/utils/bwrap/stop_signals.rs) catches SIGTERM, SIGINT, SIGHUP and SIGQUIT before Bubblewrap starts. Bubblewrap reports the init's host PID and namespace inode on `--json-status-fd`. The worker opens pidfds for the init and its first child (the program), checks their PID namespace to avoid signalling recycled PIDs and forwards caught signals to the program. It keeps the lock until the init and all sandboxed processes exit.
 
 Ctrl-C on the PTY targets its foreground process group. If that includes `bwrap`, the signal can kill Bubblewrap before the program cleans up.
 
