@@ -55,13 +55,19 @@ pub(super) struct Position {
 
 /// Nodes stay in preorder; the selection indexes only visible rows.
 pub(super) struct Tree<'a> {
-    pub view: View,
-    pub types: Types,
-    pub automatic: usize,
-    pub explicit: usize,
-    pub nodes: Vec<Node<'a>>,
-    pub visible: Vec<usize>,
-    pub selected: usize,
+    view: View,
+    types: Types,
+    counts: Counts,
+    nodes: Vec<Node<'a>>,
+    visible: Vec<usize>,
+    selected: usize,
+}
+
+/// How many saved mounts of each origin the view shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Counts {
+    pub(super) automatic: usize,
+    pub(super) explicit: usize,
 }
 
 impl<'a> Tree<'a> {
@@ -112,8 +118,10 @@ impl<'a> Tree<'a> {
         let mut tree = Self {
             view,
             types,
-            automatic,
-            explicit,
+            counts: Counts {
+                automatic,
+                explicit,
+            },
             visible: Vec::with_capacity(nodes.len()),
             nodes,
             selected: 0,
@@ -173,6 +181,42 @@ impl<'a> Tree<'a> {
                     .rposition(|&i| self.nodes[i].path == dst)
             })
             .unwrap_or_else(|| position.selected.min(self.visible.len().saturating_sub(1)));
+    }
+
+    pub(super) fn view(&self) -> View {
+        self.view
+    }
+
+    pub(super) fn types(&self) -> Types {
+        self.types
+    }
+
+    pub(super) fn counts(&self) -> Counts {
+        self.counts
+    }
+
+    /// The cursor's position among the visible rows.
+    pub(super) fn selected(&self) -> usize {
+        self.selected
+    }
+
+    /// Whether the view and filter leave no row at all.
+    pub(super) fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// Visible rows in display order, with the index other queries take.
+    pub(super) fn visible_nodes(&self) -> impl ExactSizeIterator<Item = (usize, &Node<'a>)> {
+        self.visible
+            .iter()
+            .map(|&index| (index, &self.nodes[index]))
+    }
+
+    /// The parents of a node, nearest first.
+    pub(super) fn ancestors(&self, node: &Node<'a>) -> impl Iterator<Item = &Node<'a>> {
+        std::iter::successors(node.parent.map(|index| &self.nodes[index]), |node| {
+            node.parent.map(|index| &self.nodes[index])
+        })
     }
 
     /// Whether a node has descendants, including hidden ones.

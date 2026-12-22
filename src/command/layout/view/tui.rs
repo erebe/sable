@@ -3,7 +3,7 @@
 use super::{
     editor::{Action, Editor},
     filter::{Picker, Types},
-    tree::{Node, Position, Tree, View},
+    tree::{Counts, Node, Position, Tree, View},
 };
 use crate::{
     command::{
@@ -104,7 +104,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, store: &Store, name: &str) -> Re
                     }
                     Action::Added(dst) => {
                         added = Some(dst);
-                        if tree.view == View::AutoMounts {
+                        if tree.view() == View::AutoMounts {
                             views.rotate_left(1);
                         }
                         break;
@@ -127,7 +127,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, store: &Store, name: &str) -> Re
                 code => tree.navigate(code, page),
             }
         }
-        saved = views.map(|(tree, state)| (tree.view, tree.position(), state));
+        saved = views.map(|(tree, state)| (tree.view(), tree.position(), state));
     }
 }
 
@@ -187,9 +187,10 @@ fn draw(frame: &mut Frame, name: &str, tree: &Tree, state: &mut TableState) -> u
     }
     title.push_span(name.bold());
     title.push_span("  ·  ".dark_gray());
-    title.push_span(format!("{} ", tree.view.label()).light_yellow().bold());
-    if tree.types != Types::ALL {
-        title.push_span(format!("· types: {}/{} ", tree.types.count(), Types::ALL.count()).cyan());
+    title.push_span(format!("{} ", tree.view().label()).light_yellow().bold());
+    if tree.types() != Types::ALL {
+        title
+            .push_span(format!("· types: {}/{} ", tree.types().count(), Types::ALL.count()).cyan());
     }
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -202,9 +203,9 @@ fn draw(frame: &mut Frame, name: &str, tree: &Tree, state: &mut TableState) -> u
         " s source  f filter  a add  d delete  q quit  ↑↓ move  ←→ fold/open"
     };
     frame.render_widget(Line::from(keys).cyan(), help);
-    if tree.nodes.is_empty() {
+    if tree.is_empty() {
         frame.render_widget(
-            Paragraph::new(if tree.types == Types::ALL {
+            Paragraph::new(if tree.types() == Types::ALL {
                 "No mounts in this view"
             } else {
                 "No matches · f to change filter"
@@ -215,16 +216,20 @@ fn draw(frame: &mut Frame, name: &str, tree: &Tree, state: &mut TableState) -> u
         );
         return 1;
     }
-    let counts = match tree.view {
-        View::Full => format!("{} auto  ·  {} explicit", tree.automatic, tree.explicit),
-        View::AutoMounts => format!("{} auto", tree.automatic),
-        View::Extra => format!("{} explicit", tree.explicit),
+    let Counts {
+        automatic,
+        explicit,
+    } = tree.counts();
+    let counts = match tree.view() {
+        View::Full => format!("{automatic} auto  ·  {explicit} explicit"),
+        View::AutoMounts => format!("{automatic} auto"),
+        View::Extra => format!("{explicit} explicit"),
     };
     block = block.title_bottom(
         Line::from(format!(
             " {} / {}  ·  {counts} ",
-            tree.selected + 1,
-            tree.visible.len()
+            tree.selected() + 1,
+            tree.visible_nodes().len()
         ))
         .right_aligned(),
     );
@@ -232,12 +237,16 @@ fn draw(frame: &mut Frame, name: &str, tree: &Tree, state: &mut TableState) -> u
     let compact = body.width < 48;
     let origin_width = if compact { 1 } else { 8 };
     let max_guides = usize::from(body.width.saturating_sub(31 + origin_width) / 3);
-    let rows = tree.visible.iter().map(|&index| {
-        let (origin, kind) = tree.nodes[index]
+    let rows = tree.visible_nodes().map(|(index, node)| {
+        let (origin, kind) = node
             .mount
             .map(|mount| badges(mount, compact))
             .unwrap_or_default();
-        Row::new([Text::from(label(tree, index, max_guides)), origin, kind])
+        Row::new([
+            Text::from(label(tree, index, node, max_guides)),
+            origin,
+            kind,
+        ])
     });
     let table = Table::new(
         rows,
@@ -250,7 +259,7 @@ fn draw(frame: &mut Frame, name: &str, tree: &Tree, state: &mut TableState) -> u
     .block(block)
     .highlight_symbol("▌ ")
     .row_highlight_style(Style::new().white().bg(Color::Rgb(37, 54, 77)).bold());
-    state.select(Some(tree.selected));
+    state.select(Some(tree.selected()));
     frame.render_stateful_widget(table, body, state);
 
     frame.render_widget(Paragraph::new(info).wrap(Wrap { trim: false }), footer);
@@ -310,19 +319,14 @@ fn badges(mount: &Mount, compact: bool) -> (Text<'static>, Text<'static>) {
     (origin.cyan(), kind.fg(color).bold())
 }
 
-fn label(tree: &Tree, index: usize, max_guides: usize) -> Line<'static> {
-    let node = &tree.nodes[index];
-    let mut guides = Vec::new();
-    let mut parent = node.parent;
-    while let Some(i) = parent
-        && guides.len() < max_guides
-    {
-        let ancestor = &tree.nodes[i];
-        if ancestor.parent.is_some() {
-            guides.push(if ancestor.last { "   " } else { "│  " });
-        }
-        parent = ancestor.parent;
-    }
+fn label(tree: &Tree, index: usize, node: &Node, max_guides: usize) -> Line<'static> {
+    // The root has no guide column.
+    let mut guides: Vec<_> = tree
+        .ancestors(node)
+        .filter(|ancestor| ancestor.parent.is_some())
+        .take(max_guides)
+        .map(|ancestor| if ancestor.last { "   " } else { "│  " })
+        .collect();
     guides.reverse();
     if node.parent.is_some() {
         guides.push(if node.last { "└─ " } else { "├─ " });
@@ -493,18 +497,28 @@ mod tests {
             text.contains("/app/data") && text.contains("overlay") && !text.contains("bind"),
             "{text}"
         );
-        assert!(tree.nodes[1].mount.is_none());
+        assert!(
+            tree.visible_nodes()
+                .nth(1)
+                .is_some_and(|(_, node)| node.mount.is_none())
+        );
         assert_eq!(
             tree.current().unwrap().mount.unwrap().origin,
             Origin::Explicit(1)
         );
         let mut automatic = Tree::new(&rows, View::AutoMounts, picker.types);
-        assert_eq!((automatic.automatic, automatic.explicit), (1, 0));
+        assert_eq!(
+            automatic.counts(),
+            Counts {
+                automatic: 1,
+                explicit: 0
+            }
+        );
         picker.input(KeyCode::Char(' '));
         automatic.filter(&rows, picker.types);
         assert!(screen(&automatic, 44, 9)?.contains("No matches"));
         automatic.filter(&rows, Types::ALL);
-        assert_eq!(automatic.automatic, 2);
+        assert_eq!(automatic.counts().automatic, 2);
         Ok(())
     }
 
@@ -518,13 +532,12 @@ mod tests {
         let tree = Tree::new(&entries, View::Full, Types::ALL);
         assert!(screen(&tree, 48, 10)?.contains("line\\nbreak"));
         screen(&tree, 4, 2)?;
-        let deep = [entry(
-            "/a/b/c/d/e/f/g/h/i/leaf",
-            EntryKind::Tmpfs { mode: None },
-        )];
+        let leaf = "/a/b/c/d/e/f/g/h/i/leaf";
+        let deep = [entry(leaf, EntryKind::Tmpfs { mode: None })];
         let entries = rows(Path::new("/"), &[], &deep)?;
         let mut tree = Tree::new(&entries, View::Full, Types::ALL);
-        for _ in 0..tree.nodes.len() {
+        // One step per tree level unfolds the whole branch.
+        for _ in Path::new(leaf).ancestors() {
             tree.navigate(KeyCode::End, 1);
             tree.navigate(KeyCode::Right, 1);
         }
