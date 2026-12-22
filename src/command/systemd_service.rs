@@ -1,7 +1,12 @@
 //! Run sandboxes as systemd user services so they outlive the terminal that started them.
 
 use anyhow::{Context, Result, ensure};
-use std::{env, ffi::OsString, path::Path, process::Command};
+use std::{
+    env,
+    ffi::OsString,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 /// Variables that the service manager sets for each service. The caller's values describe
 /// the caller's own service and would override the ones systemd gives the new service.
@@ -47,6 +52,16 @@ pub(super) fn stop(name: &str) -> Result<()> {
     run(stop_command(&unit(name)))
 }
 
+/// Whether the sandbox runs as a service. A missing systemctl means no service runs.
+pub(super) fn is_active(name: &str) -> bool {
+    is_active_command(&unit(name))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 pub(super) fn logs(name: &str, follow: bool, lines: Option<u32>) -> Result<()> {
     run(logs_command(&unit(name), follow, lines))
 }
@@ -89,6 +104,12 @@ fn start_command(
 fn stop_command(unit: &str) -> Command {
     let mut command = Command::new("systemctl");
     command.args(["--user", "stop", unit]);
+    command
+}
+
+fn is_active_command(unit: &str) -> Command {
+    let mut command = Command::new("systemctl");
+    command.args(["--user", "is-active", "--quiet", unit]);
     command
 }
 
@@ -187,6 +208,13 @@ mod tests {
         let stop = stop_command("sbl-demo.service");
         assert_eq!(stop.get_program(), "systemctl");
         assert_eq!(args(&stop), ["--user", "stop", "sbl-demo.service"]);
+
+        let active = is_active_command("sbl-demo.service");
+        assert_eq!(active.get_program(), "systemctl");
+        assert_eq!(
+            args(&active),
+            ["--user", "is-active", "--quiet", "sbl-demo.service"]
+        );
 
         let logs = logs_command("sbl-demo.service", false, None);
         assert_eq!(logs.get_program(), "journalctl");

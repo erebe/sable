@@ -97,6 +97,32 @@ impl Store {
         Ok(names)
     }
 
+    /// Whether another process holds the sandbox lock: a launch, or a merge or removal.
+    /// A sandbox that never launched has no lock file and is not running.
+    pub fn is_running(&self, name: &str) -> Result<bool> {
+        let path = self.inspect(name)?.join(LOCK);
+        let lock = match File::options()
+            .read(true)
+            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+            .open(&path)
+        {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) => {
+                return Err(error).with_context(|| format!("opening {}", path.display()));
+            }
+        };
+        // flock cannot be queried without taking it. The shared probe lasts until the
+        // file closes on return, so a launch racing it only rarely reports a busy sandbox.
+        match lock.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(error)) => {
+                Err(error).with_context(|| format!("probing sandbox {name}"))
+            }
+        }
+    }
+
     /// The named sandbox's directory, whether or not it exists.
     pub fn sandbox_dir(&self, name: &str) -> PathBuf {
         self.root.join(name)
@@ -444,6 +470,21 @@ mod tests {
         assert!(upper.is_dir() && work.is_dir());
         std::os::unix::fs::symlink(temp.path(), sandbox.upper().join("link"))?;
         assert!(sandbox.prepare_layers(Path::new("/link/child")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_sandbox_runs_only_while_another_process_holds_its_lock() -> Result<()> {
+        let (_temp, store) = temp_store()?;
+        let holder = store.open("demo", Mode::Create)?;
+        assert!(store.is_running("demo")?);
+        drop(holder);
+        assert!(!store.is_running("demo")?);
+        // Probing leaves the lock free for the next launch.
+        drop(store.open("demo", Mode::Modify)?);
+        fs::remove_file(store.sandbox_dir("demo").join(LOCK))?;
+        assert!(!store.is_running("demo")?);
+        assert!(store.is_running("missing").is_err());
         Ok(())
     }
 
