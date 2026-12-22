@@ -1,24 +1,30 @@
-//! Run the table's actions through the `sbl` command line.
+//! Run the table's actions on a sandbox.
 //!
-//! Each action runs `sbl` itself with captured output, so it behaves exactly like the
-//! matching subcommand (detach checks, locks, post_delete hooks) while hook and
-//! systemctl output cannot draw over the table.
+//! Start and delete, and stopping a detached sandbox, run `sbl` itself with captured
+//! output, so they behave exactly like the matching subcommand (detach checks, locks,
+//! post_delete hooks) while hook and systemctl output cannot draw over the table.
 
 use super::State;
 use crate::store::Store;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     env,
     ffi::OsString,
     path::Path,
     process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
+
+/// How long a stopped sandbox may take to release its lock. A launch in a terminal
+/// forwards SIGTERM to its program, which may need time to clean up.
+const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     /// Start the saved program as a user service, like 'sbl launch -d NAME'.
     Start,
-    /// Stop a detached sandbox, like 'sbl stop NAME'.
+    /// Stop a detached sandbox like 'sbl stop NAME', or a launch in a terminal with SIGTERM.
     Stop,
     /// Delete the sandbox and its saved changes, like 'sbl rm NAME'.
     Delete,
@@ -40,10 +46,6 @@ impl Action {
                 Some(format!("{name} is already running"))
             }
             (Self::Stop, State::Stopped) => Some(format!("{name} is not running")),
-            // Only service units can be stopped from here.
-            (Self::Stop, State::Running) => {
-                Some(format!("{name} runs in a terminal, stop it there"))
-            }
             _ => None,
         }
     }
@@ -66,48 +68,93 @@ impl Action {
         format!("{verb} {name}…")
     }
 
-    /// Run the action and describe its outcome. Only failing to start `sbl` is an error.
-    pub(super) fn run(self, store: &Store, name: &str) -> Result<Status> {
-        let program = env::current_exe().context("locating the sbl executable")?;
-        let output = Command::new(program)
-            .args(self.args(&store.root, name))
-            .stdin(Stdio::null())
-            .output()
-            .with_context(|| format!("running sbl for {name}"))?;
-        Ok(self.report(name, &output))
-    }
-
-    fn args(self, store_root: &Path, name: &str) -> Vec<OsString> {
-        let command: &[&str] = match self {
-            Self::Start => &["launch", "--detach"],
-            Self::Stop => &["stop"],
-            Self::Delete => &["remove"],
+    /// Run the action and describe its outcome.
+    pub(super) fn run(self, store: &Store, name: &str) -> Status {
+        let result = match self {
+            Self::Start => sbl(store, &["launch", "--detach"], name),
+            Self::Stop => stop(store, name),
+            Self::Delete => sbl(store, &["remove"], name),
         };
-        let mut argv = vec!["--sandbox-root".into(), store_root.into()];
-        argv.extend(command.iter().map(OsString::from));
-        argv.push(name.into());
-        argv
-    }
-
-    /// A failure shows the last line `sbl` printed, which holds its error.
-    fn report(self, name: &str, output: &Output) -> Status {
-        if output.status.success() {
-            let verb = match self {
-                Self::Start => "Started",
-                Self::Stop => "Stopped",
-                Self::Delete => "Deleted",
-            };
-            return Status::Info(format!("{verb} {name}"));
+        match result {
+            Ok(()) => {
+                let verb = match self {
+                    Self::Start => "Started",
+                    Self::Stop => "Stopped",
+                    Self::Delete => "Deleted",
+                };
+                Status::Info(format!("{verb} {name}"))
+            }
+            Err(error) => Status::Error(format!("{error:#}")),
         }
-        let last_line = [&output.stderr, &output.stdout]
-            .into_iter()
-            .find_map(|text| {
-                String::from_utf8_lossy(text)
-                    .lines()
-                    .rfind(|line| !line.trim().is_empty())
-                    .map(str::to_owned)
-            });
-        Status::Error(last_line.unwrap_or_else(|| format!("sbl failed ({})", output.status)))
+    }
+}
+
+/// Stop the sandbox through whatever runs it, read now rather than from the table,
+/// and wait until it releases its lock.
+fn stop(store: &Store, name: &str) -> Result<()> {
+    match State::of(store, name)? {
+        State::Stopped => return Ok(()),
+        State::Detached => sbl(store, &["stop"], name)?,
+        // A launch in a terminal forwards SIGTERM to its program and exits with it.
+        // A merge or removal holding the lock is killed.
+        State::Running => {
+            let signalled = store.terminate_lock_holders(name)?;
+            ensure!(
+                signalled > 0,
+                "cannot find the process running {name}: it may belong to another user"
+            );
+        }
+    }
+    wait_until_stopped(store, name)
+}
+
+fn wait_until_stopped(store: &Store, name: &str) -> Result<()> {
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    while store.is_running(name)? {
+        ensure!(
+            Instant::now() < deadline,
+            "{name} is still running after {} s: its program may ignore SIGTERM",
+            STOP_TIMEOUT.as_secs()
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+/// Run an `sbl` subcommand on the sandbox, in the same store.
+fn sbl(store: &Store, command: &[&str], name: &str) -> Result<()> {
+    let program = env::current_exe().context("locating the sbl executable")?;
+    let output = Command::new(program)
+        .args(args(&store.root, command, name))
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("running sbl for {name}"))?;
+    outcome(&output)
+}
+
+fn args(store_root: &Path, command: &[&str], name: &str) -> Vec<OsString> {
+    let mut argv = vec!["--sandbox-root".into(), store_root.into()];
+    argv.extend(command.iter().map(OsString::from));
+    argv.push(name.into());
+    argv
+}
+
+/// A failure reports the last line `sbl` printed, which holds its error.
+fn outcome(output: &Output) -> Result<()> {
+    if output.status.success() {
+        return Ok(());
+    }
+    let last_line = [&output.stderr, &output.stdout]
+        .into_iter()
+        .find_map(|text| {
+            String::from_utf8_lossy(text)
+                .lines()
+                .rfind(|line| !line.trim().is_empty())
+                .map(str::to_owned)
+        });
+    match last_line {
+        Some(line) => bail!("{line}"),
+        None => bail!("sbl failed ({})", output.status),
     }
 }
 
@@ -125,20 +172,11 @@ mod tests {
     }
 
     #[test]
-    fn each_action_runs_its_subcommand_on_the_same_store() {
-        let root = Path::new("/store");
-        for (action, command) in [
-            (Action::Start, &["launch", "--detach"][..]),
-            (Action::Stop, &["stop"]),
-            (Action::Delete, &["remove"]),
-        ] {
-            let expected: Vec<&str> = ["--sandbox-root", "/store"]
-                .into_iter()
-                .chain(command.iter().copied())
-                .chain(["demo"])
-                .collect();
-            assert_eq!(action.args(root, "demo"), expected, "{action:?}");
-        }
+    fn subcommands_run_on_the_same_store() {
+        assert_eq!(
+            args(Path::new("/store"), &["launch", "--detach"], "demo"),
+            ["--sandbox-root", "/store", "launch", "--detach", "demo"]
+        );
     }
 
     #[test]
@@ -149,7 +187,7 @@ mod tests {
             (Start, Running, true),
             (Start, Detached, true),
             (Stop, Stopped, true),
-            (Stop, Running, true),
+            (Stop, Running, false),
             (Stop, Detached, false),
             (Delete, Stopped, false),
             (Delete, Running, false),
@@ -160,25 +198,26 @@ mod tests {
                 "{action:?} {state:?}"
             );
         }
-        assert_eq!(
-            Stop.refusal("demo", Running).as_deref(),
-            Some("demo runs in a terminal, stop it there")
-        );
     }
 
     #[test]
-    fn failures_show_the_last_line_sbl_printed() {
+    fn failures_report_the_last_line_sbl_printed() {
+        assert!(outcome(&output(0, "hook output\n")).is_ok());
+        let error = outcome(&output(1, "Warning\nError: needs a program\n\n")).unwrap_err();
+        assert_eq!(error.to_string(), "Error: needs a program");
+        let error = outcome(&output(5, "")).unwrap_err();
+        assert!(error.to_string().starts_with("sbl failed"), "{error}");
+    }
+
+    #[test]
+    fn stopping_a_stopped_sandbox_succeeds_at_once() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::new(&temp.path().join("store"))?;
+        drop(store.open("demo", crate::store::Mode::Create)?);
         assert_eq!(
-            Action::Delete.report("demo", &output(0, "hook output\n")),
-            Status::Info("Deleted demo".into())
+            Action::Stop.run(&store, "demo"),
+            Status::Info("Stopped demo".into())
         );
-        assert_eq!(
-            Action::Start.report("demo", &output(1, "Warning\nError: needs a program\n\n")),
-            Status::Error("Error: needs a program".into())
-        );
-        let Status::Error(message) = Action::Stop.report("demo", &output(5, "")) else {
-            panic!("expected an error");
-        };
-        assert!(message.starts_with("sbl failed"), "{message}");
+        Ok(())
     }
 }

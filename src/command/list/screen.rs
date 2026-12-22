@@ -127,18 +127,17 @@ mod tests {
 
     #[test]
     fn refused_actions_explain_themselves_and_allowed_ones_run() {
-        let mut screen = Screen::new(entries(&[
-            ("box", State::Running),
-            ("srv", State::Detached),
-        ]));
+        let mut screen = Screen::new(entries(&[("box", State::Stopped), ("srv", State::Running)]));
         assert_eq!(screen.key(KeyCode::Char('x')), Step::Stay);
+        assert_eq!(screen.confirm, None);
         assert_eq!(
             screen.status,
-            Some(Status::Info("box runs in a terminal, stop it there".into()))
+            Some(Status::Info("box is not running".into()))
         );
         screen.key(KeyCode::Down);
         assert_eq!(screen.key(KeyCode::Char('s')), Step::Stay);
         assert_eq!(screen.confirm, None);
+        // A launch in a terminal can be stopped from the table too.
         screen.key(KeyCode::Char('x'));
         assert_eq!(
             screen.key(KeyCode::Char('y')),

@@ -3,6 +3,7 @@
 pub mod bwrap;
 pub mod dns_resolver;
 pub mod gpu;
+pub mod lock_holders;
 pub mod mounts;
 pub mod ssh_config;
 pub mod stop_signals;

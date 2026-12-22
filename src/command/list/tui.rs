@@ -52,11 +52,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, store: &Store, mut screen: Scree
                 // Actions block until sbl exits, which can take a while for a stop.
                 screen.status = Some(Status::Info(action.progress(&name)));
                 terminal.draw(|frame| draw(frame, &store.root, &screen, &mut table))?;
-                screen.status = Some(
-                    action
-                        .run(store, &name)
-                        .unwrap_or_else(|error| Status::Error(format!("{error:#}"))),
-                );
+                screen.status = Some(action.run(store, &name));
                 refresh(store, &mut screen);
             }
         }

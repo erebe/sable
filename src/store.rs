@@ -1,5 +1,6 @@
 //! The on-disk layout and advisory locks are shared with the Bash version.
 
+use crate::utils::lock_holders;
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
     fs::OFlags,
@@ -121,6 +122,12 @@ impl Store {
                 Err(error).with_context(|| format!("probing sandbox {name}"))
             }
         }
+    }
+
+    /// Send SIGTERM to the processes holding the sandbox lock, and return how many got it.
+    /// A launch forwards it to its program and releases the lock once everything exits.
+    pub fn terminate_lock_holders(&self, name: &str) -> Result<usize> {
+        lock_holders::terminate(&self.inspect(name)?.join(LOCK))
     }
 
     /// The named sandbox's directory, whether or not it exists.
