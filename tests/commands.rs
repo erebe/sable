@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::unix::fs::symlink,
     path::PathBuf,
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     time::{Duration, SystemTime},
 };
 use tempfile::{TempDir, tempdir};
@@ -163,6 +163,56 @@ fn force_removal_stops_a_running_sandbox_first() -> std::io::Result<()> {
     f.populate();
     f.ok(&["rm", "--force", "demo"]);
     assert_eq!(f.ok(&["list"]), "");
+    Ok(())
+}
+
+/// Stands for a launch in a terminal: it holds the lock of `demo`, and on SIGTERM
+/// releases it before running `post_stop`, a shell script, like `launch::run`.
+fn spawn_launch_with_post_stop(f: &Fixture, post_stop: &str) -> std::io::Result<Child> {
+    let script = format!(
+        "exec 9>>\"$SANDBOX_ROOT/demo/.lock\"; flock 9; \
+         trap 'flock -u 9; sleep 1; {post_stop}; exit 0' TERM; \
+         echo ready; sleep 60 9>&- & wait"
+    );
+    let mut launch = Command::new("sh")
+        .args(["-c", &script])
+        .env("SANDBOX_ROOT", &f.store)
+        .env("SBL", env!("CARGO_BIN_EXE_sbl"))
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut ready = String::new();
+    BufReader::new(launch.stdout.take().unwrap()).read_line(&mut ready)?;
+    assert_eq!(ready, "ready\n");
+    Ok(launch)
+}
+
+#[test]
+fn force_removal_waits_for_the_post_stop_hook() -> std::io::Result<()> {
+    let f = Fixture::new();
+    f.populate();
+    let marker = f.dir.path().join("hook-saw-the-sandbox");
+    let mut launch = spawn_launch_with_post_stop(
+        &f,
+        &format!(
+            "test -d \"$SANDBOX_ROOT/demo/upper\" && touch '{}'",
+            marker.display()
+        ),
+    )?;
+    f.ok(&["rm", "-f", "demo"]);
+    // The launch had exited, so its hook ran on the whole sandbox before removal.
+    assert!(launch.try_wait()?.is_some_and(|status| status.success()));
+    assert!(marker.exists());
+    assert_eq!(f.ok(&["list"]), "");
+
+    // A hook that deletes the sandbox itself leaves nothing to remove.
+    let f = Fixture::new();
+    f.populate();
+    let mut launch = spawn_launch_with_post_stop(&f, "\"$SBL\" rm demo")?;
+    f.ok(&["rm", "-f", "demo"]);
+    assert!(launch.try_wait()?.is_some_and(|status| status.success()));
+    assert_eq!(f.ok(&["list"]), "");
+    // Without anything to stop, a missing sandbox is still an error.
+    f.err(&["rm", "-f", "demo"]);
     Ok(())
 }
 

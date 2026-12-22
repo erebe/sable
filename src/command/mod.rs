@@ -52,6 +52,10 @@ pub fn run(cli: Cli) -> Result<()> {
 fn remove(store: &Store, name: String, force: bool) -> Result<()> {
     if force {
         stop::stop(store, &name, systemd_service::stop)?;
+        // Its post_stop hook may have deleted it already, running post_delete too.
+        if !store.contains(&name)? {
+            return Ok(());
+        }
     }
     let sandbox = store.open(&name, Mode::Modify)?;
     // Removing the sandbox deletes its config, so read the hook first. A damaged

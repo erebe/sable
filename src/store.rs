@@ -9,7 +9,10 @@ use rustix::{
 use std::{
     fs::{self, DirBuilder, File, Permissions, TryLockError},
     io::ErrorKind,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::{
+        fd::OwnedFd,
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -125,9 +128,10 @@ impl Store {
         }
     }
 
-    /// Send SIGTERM to the processes holding the sandbox lock, and return how many got it.
-    /// A launch forwards it to its program and releases the lock once everything exits.
-    pub fn terminate_lock_holders(&self, name: &str) -> Result<usize> {
+    /// Send SIGTERM to the processes holding the sandbox lock, and return a pidfd for each
+    /// one that got it. A launch forwards it to its program and releases the lock once
+    /// everything exits, then runs its post_stop hook before exiting itself.
+    pub fn terminate_lock_holders(&self, name: &str) -> Result<Vec<OwnedFd>> {
         lock_holders::terminate(&self.inspect(name)?.join(LOCK))
     }
 

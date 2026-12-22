@@ -10,7 +10,11 @@ use rustix::{
     io::Errno,
     process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal},
 };
-use std::{fs, io, os::unix::fs::MetadataExt, path::Path};
+use std::{
+    fs, io,
+    os::{fd::OwnedFd, unix::fs::MetadataExt},
+    path::Path,
+};
 
 /// A file's identity, the same through any path or open descriptor.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,10 +55,11 @@ fn holders(file: &Path) -> Result<Vec<i32>> {
     Ok(pids)
 }
 
-/// Send SIGTERM to each process holding an flock on `file`, and return how many got it.
-pub fn terminate(file: &Path) -> Result<usize> {
+/// Send SIGTERM to each process holding an flock on `file`, and return a pidfd for each
+/// one that got it, so the caller can wait for it to exit.
+pub fn terminate(file: &Path) -> Result<Vec<OwnedFd>> {
     let id = FileId::of(file).with_context(|| format!("checking {}", file.display()))?;
-    let mut signalled = 0;
+    let mut signalled = Vec::new();
     for pid in holders(file)? {
         let Some(raw) = Pid::from_raw(pid) else {
             continue;
@@ -70,7 +75,7 @@ pub fn terminate(file: &Path) -> Result<usize> {
             continue;
         }
         match pidfd_send_signal(&pidfd, Signal::TERM) {
-            Ok(()) => signalled += 1,
+            Ok(()) => signalled.push(pidfd),
             Err(Errno::SRCH) => (),
             Err(error) => return Err(error).with_context(|| format!("stopping process {pid}")),
         }
