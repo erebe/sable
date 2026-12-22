@@ -15,8 +15,7 @@ use crate::{
     utils::bwrap::Bwrap,
 };
 
-pub fn run(store: Store, args: Launch) -> Result<()> {
-    let (sandbox, plan) = LaunchPlan::prepare_sandbox(&store, &args)?;
+pub(super) fn run(store: Store, args: Launch, sandbox: Sandbox, plan: LaunchPlan) -> Result<()> {
     let session = HostSession::probe(args.runtime_dir, &plan, &store.root)?;
     // The service lives exactly as long as this launch: it starts before the sandbox
     // and stops, with every container, once the program has exited.

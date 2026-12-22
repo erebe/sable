@@ -1,7 +1,6 @@
 //! Launch a new or existing sandbox.
 
 mod config;
-mod detach;
 mod extra;
 mod launch_plan;
 mod layout_file;
@@ -10,6 +9,7 @@ mod picker;
 mod podman_service;
 mod profile;
 mod run;
+mod service;
 
 pub use config::{load as load_config, load_file as load_config_file, replace as replace_config};
 pub use extra::{append as append_mount, validate as validate_mounts};
@@ -27,10 +27,11 @@ use crate::{
 };
 
 pub(super) fn run(store: Store, args: Launch) -> Result<()> {
+    let (sandbox, plan) = LaunchPlan::prepare_sandbox(&store, &args)?;
     if args.detach {
-        detach::run(&store, args)
+        service::start(&store, args, sandbox, plan)
     } else {
-        run::run(store, args)
+        run::run(store, args, sandbox, plan)
     }
 }
 

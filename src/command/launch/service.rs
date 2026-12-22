@@ -4,12 +4,13 @@ use anyhow::{Context, Result, ensure};
 use std::{env, ffi::OsString, path::Path};
 
 use super::launch_plan::LaunchPlan;
-use crate::{cli::Launch, command::systemd_service, store::Store};
+use crate::{
+    cli::Launch,
+    command::systemd_service,
+    store::{Sandbox, Store},
+};
 
-pub(super) fn run(store: &Store, args: Launch) -> Result<()> {
-    // Create or validate the sandbox here: the folder picker still has a terminal, and
-    // errors such as a busy sandbox reach the caller instead of the journal.
-    let (sandbox, plan) = LaunchPlan::prepare_sandbox(store, &args)?;
+pub(super) fn start(store: &Store, args: Launch, sandbox: Sandbox, plan: LaunchPlan) -> Result<()> {
     // The service has no terminal, so a shell would read end of file and exit at once.
     ensure!(
         !args.argv.is_empty() || plan.exec.is_some(),
