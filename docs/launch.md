@@ -2,7 +2,7 @@
 
 `sbl demo bash` and `sbl launch demo bash` take the same path through the [CLI](../src/cli/types.rs) and [command dispatcher](../src/command/mod.rs). The name `demo` identifies persistent state. Each invocation starts a **new Bubblewrap process**.
 
-Two functions divide the work. [`LaunchPlan::prepare_sandbox`](../src/command/launch/launch_plan.rs) returns a locked `Sandbox` and a plan describing what to mount. [`launch::run`](../src/command/launch/run.rs) combines the plan with the current session through the [mount sequence](../src/command/launch/mount_sequence.rs), builds the `bwrap` command and waits for it to exit.
+The caller prepares the sandbox with [`LaunchPlan::prepare_sandbox`](../src/command/launch/launch_plan.rs). A transient systemd user service reopens it and runs [`launch::run`](../src/command/launch/run.rs). Both foreground and detached launches require a running user manager and systemd 254 or later; there is no direct fallback.
 
 ## 1. Create or reopen
 
@@ -18,8 +18,11 @@ flowchart TD
     Load --> Validate["Validate sources"]
     Save --> Ready["Sandbox + LaunchPlan"]
     Validate --> Ready
-    Ready --> Run["Run bwrap"]
-    Run --> Exit["Exit and release lock"]
+    Ready --> Start["Release lock and start user service"]
+    Start --> Worker["__worker: verify unit, reopen and lock sandbox"]
+    Worker --> Run["Run bwrap"]
+    Run --> Exit["Report hook phase and release lock"]
+    Exit --> Hooks["Finish launch hooks and exit"]
 ```
 
 **First launch.** Profile validation and interactive selection happen before creating the sandbox directory. Cancelling the picker leaves no sandbox behind. The [store](../src/store.rs) then creates the sandbox and its layer directories. Sable saves the plan before starting Bubblewrap, so a failure to start the program can leave a saved sandbox.
@@ -68,7 +71,16 @@ Profiles accept a program string or an argument list. Saved `exec` and hook comm
 | Stored under the sandbox directory | `upper/` and `work/`, and `containers/` with `containers: true` | Keep overlay changes, OverlayFS working directories, and the Podman service's images, volumes and socket |
 | Recomputed each run | Command-line program, translated working directory, inherited environment, runtime sockets and available devices | Connect the saved plan to the current session |
 
-## 3. Build and execute the Bubblewrap command
+## 3. Start the user service
+
+After local preparation, the caller releases the lock and starts `sbl-NAME.service` with [`systemd-run --user`](../src/command/systemd_service.rs). The hidden `sbl __worker` checks that it is the expected unit's main process. It calls `LaunchPlan::load_existing_sandbox`, not `prepare_sandbox`: it locks and reloads the saved plan, never recreating a sandbox removed during the handoff. The worker holds the runtime lock throughout Bubblewrap execution.
+
+Both modes preserve the working directory (`--same-dir`) and argument boundaries. Sable disables systemd's `$VARIABLE` expansion and transports non-UTF-8 arguments losslessly. `--setenv=NAME` forwards the caller's variables without putting values on the command line. Only valid shell names with UTF-8 values can be forwarded. Manager variables such as `NOTIFY_SOCKET` stay out of the sandbox.
+
+- **Foreground** adds `--wait --pty --pipe`. With three terminal streams, systemd allocates a PTY; otherwise it passes the descriptors through, preserving pipes and separate stdout and stderr. The client returns the worker's exit status. On terminal closure, SIGHUP or external cancellation, the client requests a stop of this launch only, even during startup. Keyboard input such as Ctrl-C goes through the PTY.
+- **Detached** (`-d`) requires an explicit or saved program. The caller returns once the service starts. Output goes to the user journal. Closing the terminal leaves the service running. Logging out can stop it if the user manager exits.
+
+## 4. Build and execute the Bubblewrap command
 
 [`HostSession::probe`](../src/command/launch/mount_sequence.rs) first reads everything the launch needs from the current session: runtime sockets, SSH drop-ins, GPU and DNS directories, the [subordinate ID files](../src/utils/subids.rs) present in the sandbox root and the working directory. Sable masks those files with empty read-only data, before the explicit mounts so one can restore them, because `no_new_privs` disables the setuid `newuidmap` and `newgidmap` that read them. [`mount_sequence::assemble`](../src/command/launch/mount_sequence.rs) then turns the plan and that session into an ordered list of steps without touching the host, so unit tests check the whole order. [`launch::run`](../src/command/launch/run.rs) applies each step to [`Bwrap`](../src/utils/bwrap.rs), which appends arguments in call order. Applying a step is the only point that prepares overlay layers or opens files. `Bwrap` keeps files used by `--file` and `--ro-bind-data` open until the child inherits their file descriptors (FDs).
 
@@ -86,16 +98,16 @@ sequenceDiagram
     Run->>Cmd: Run program or shell
     Cmd->>Child: Spawn with argv, FDs and status pipe
     Child-->>Cmd: Status: init PID and PID namespace
-    Note over Cmd,Child: Stop signals sent to sbl go to the program
+    Note over Cmd,Child: Stop signals sent to the worker go to the program
     Child-->>Cmd: Exit status
     Cmd-->>Run: Return status once the sandbox is gone
 ```
 
-When Sable finds the program's PID on the status pipe, it starts the `post_launch` commands on their own thread. After Bubblewrap returns, [`launch::run`](../src/command/launch/run.rs) releases the sandbox lock, waits for `post_launch`, then runs `post_stop` with the exit status. [`hooks`](../src/command/hooks.rs) runs each hook's commands in order on the host, and only warns when one fails. `sbl rm` reads `post_delete` from `config.yaml` before deleting the sandbox and runs it afterwards. `sbl rm -f` first stops a running sandbox with [`stop`](../src/command/stop.rs), shared with the list table: it stops a detached sandbox's service or sends SIGTERM to the lock holders, then waits up to 15 s for the lock. Since a launch releases the lock before `post_stop`, `stop` keeps the pidfds of the processes it signalled and then polls them, without a time limit, until they exit, so removal never races the hook. A sandbox the hook deleted counts as stopped, and `sbl rm -f` then succeeds without deleting anything. A missing config means no hook, and a damaged one is reported without blocking removal.
+When the worker finds the program's PID on the status pipe, it starts `post_launch` on its own thread. After Bubblewrap exits, the worker reports the hook phase to systemd (`STATUS=`, `NotifyAccess=main`) just before releasing the runtime lock. It waits for `post_launch`, then runs `post_stop` with the exit status. [`hooks`](../src/command/hooks.rs) runs each hook's commands in order on the host and only warns on failure. Ordinary `sbl diff`, `sbl merge` and `sbl rm` don't wait on the service, so `post_stop` can use them. Removal reads `post_delete` before deletion and runs it afterwards. A missing config means no hook; a damaged one is reported without blocking removal.
 
 Sable sets up `/proc` and `/dev`, then mounts tmpfs at `/tmp` and `/run` before adding session sockets. With `expose_layout`, [`layout_file::render`](../src/command/launch/layout_file.rs) describes every other assembled step, the hidden paths and the network, and Sable inserts that text right after the `/run` tmpfs as a read-only in-memory file at `/run/sable/layout`, named by `SANDBOX_LAYOUT`. Placing it there means no later mount can make its parent read-only and fail the launch. With `no_dbus`, it limits runtime sharing to Wayland and audio. It copies host SSH client drop-ins only when the root is `/`. Explicit mounts come last so a profile can cover a directory and then expose selected children.
 
-Sable applies saved environment overrides, then sets `SANDBOX` to the sandbox directory on the host and `SANDBOX_NAME` to the name from the command line. `no_net` requests a private network namespace. A saved `ch_dir` becomes `--chdir` as written. Otherwise, for a working directory inside the selected root, Sable translates the path relative to that root. If an explicit mount or exclusion covers the working directory, Sable omits `--chdir` so Bubblewrap can choose a fallback. A working directory outside the selected root maps to `/`. With no program on the command line, Sable runs the saved `exec`, then `$SHELL` or `/bin/sh`. A program given on reopen is not saved.
+Sable applies saved environment overrides, then sets `SANDBOX` to the sandbox directory on the host and `SANDBOX_NAME` to the name from the command line. `no_net` requests a private network namespace. A saved `ch_dir` becomes `--chdir` as written. Otherwise, for a working directory inside the selected root, Sable translates the path relative to that root. If an explicit mount or exclusion covers the working directory, Sable omits `--chdir` so Bubblewrap can choose a fallback. A working directory outside the selected root maps to `/`. With no program on the command line, Sable runs the saved `exec`. Only foreground launches fall back to `$SHELL` or `/bin/sh`. A program given on reopen is not saved.
 
 ### Podman service
 
@@ -126,15 +138,23 @@ sequenceDiagram
 
 Podman reads `_CONTAINERS_USERNS_CONFIGURED` and `_CONTAINERS_ROOTLESS_UID/GID` and uses the namespace as is. A generated `storage.conf` keeps its images in the bound `containers/storage`. The sandbox gets the `containers/api` directory read-only at `/run/sable/containers`, right after the private `/run`, and the client variables. The stop command runs `podman --remote` on the host with its own `HOME` and `XDG_RUNTIME_DIR` under `containers/client`, so it never creates `$XDG_RUNTIME_DIR/libpod`, which later sandboxes would see read-only. Killing the outer `bwrap` makes `--die-with-parent` kill the namespace's init, and the kernel then kills every container. `sbl rm` first runs `rm -rf` on the storage in another mapped namespace, because its files belong to subordinate IDs.
 
+## 5. Identify and stop a launch
+
+The unit name is shared across stores. Its description records the store directory's device and inode, launch mode and a per-launch identifier. `systemctl --user show` supplies the description, main PID, active state, invocation ID and status text. Foreground cancellation checks the launch identifier, so a failed start cannot stop an existing unit. Sable distinguishes an absent or collected unit from a failed lookup and refuses to control unknown units or another store's launch. Stop old launches before upgrading. `sbl logs` still reads journal history by unit name, not store.
+
+The list tracks the service from startup (`running` for foreground, `detached` for background) through shutdown and hooks (`stopping`). Without an owned launch, a held runtime lock means `busy`, not a process to signal; a free lock means `stopped`. `list --plain` reads only the store.
+
+[`stop`](../src/command/stop.rs) handles `sbl stop`, `sbl rm -f` and list actions `x`, `r` and `d`:
+
+1. Request `systemctl --user --no-block stop` for the verified unit unless already stopping or running hooks. `KillMode=mixed` directs SIGTERM to the worker, which forwards it to the program. Track the same `InvocationID` until exit or collection.
+2. Wait up to 15 seconds for program shutdown. This is a caller deadline, not a kill timer: `TimeoutStopSec=infinity` lets a program ignoring SIGTERM remain `stopping`. A timeout, control failure or replacement invocation prevents deletion or restart.
+3. Once the worker reports the hook phase, wait without a deadline, even if a hook takes the lock again. A hung hook can block the caller or list indefinitely. Deletion still requires the exclusive lock. `rm -f` succeeds if a hook deleted the sandbox, but not if it was missing initially.
+
 ### Stop signals
 
-Bubblewrap does not forward signals, and the PID namespace init it creates ignores them. Without help, a SIGTERM sent to `sbl` alone would kill it, and `--die-with-parent` would then SIGKILL the sandbox. [`stop_signals`](../src/utils/stop_signals.rs) catches SIGTERM, SIGINT, SIGHUP and SIGQUIT before Bubblewrap starts. Bubblewrap writes the init's host PID and the namespace inode to `--json-status-fd`. Sable opens pidfds for the init and for its first child, the program, and checks that each process is in the sandbox's PID namespace so a recycled PID is never signalled. Each caught signal goes to the program. `sbl` keeps waiting, exits with the program's status, and releases the lock only once the init, and so every sandboxed process, has exited.
+Bubblewrap does not forward signals, and its PID namespace init ignores them. If the worker simply exited, `--die-with-parent` would kill the sandbox. Instead, [`stop_signals`](../src/utils/stop_signals.rs) catches SIGTERM, SIGINT, SIGHUP and SIGQUIT before Bubblewrap starts. Bubblewrap reports the init's host PID and namespace inode on `--json-status-fd`. The worker opens pidfds for the init and its first child (the program), checks their PID namespace to avoid signalling recycled PIDs and forwards caught signals to the program. It keeps the lock until the init and all sandboxed processes exit.
 
-Ctrl-C at a terminal goes to the whole foreground process group, which includes the `bwrap` process itself. Bubblewrap dies of it, so a program that shares the group is still killed without cleaning up. Shells and other programs that run their own process group are not affected.
-
-### Detached launches
-
-With `--detach`, [`detach::run`](../src/command/launch/detach.rs) prepares the sandbox as in step 1, checks that there is a program to run, and releases the lock. [`systemd_service::start`](../src/command/systemd_service.rs) then runs `systemd-run --user` with the unit `sbl-NAME.service`. The service runs `sbl --sandbox-root ROOT launch NAME [-- PROGRAM...]`, which reopens the saved config and follows steps 1 to 3 under its own lock. The unit keeps the caller's working directory (`--same-dir`) and environment (`--setenv=NAME` for each variable), and turns off systemd's `$VARIABLE` expansion so arguments arrive unchanged. `KillMode=mixed` sends the stop signal to `sbl` alone, which forwards it to the program (see [Stop signals](#stop-signals)). The stop timeout still kills every process in the unit.
+Ctrl-C on the PTY targets its foreground process group. If that includes `bwrap`, the signal can kill Bubblewrap before the program cleans up.
 
 ## Follow one write through an overlay
 

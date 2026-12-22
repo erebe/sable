@@ -129,8 +129,8 @@ complete -c sbl -n '__sbl_at 0 -' -a layout -d 'Browse saved mounts or change ex
 complete -c sbl -n '__sbl_at 0 -' -a diff -d 'Show changes in a sandbox'
 complete -c sbl -n '__sbl_at 0 -' -a merge -d 'Apply a sandbox\'s changes to the host'
 complete -c sbl -n '__sbl_at 0 -' -a 'remove rm delete' -d 'Delete a sandbox and its changes'
-complete -c sbl -n '__sbl_at 0 -' -a stop -d 'Stop a detached sandbox'
-complete -c sbl -n '__sbl_at 0 -' -a logs -d 'Show the output of a detached sandbox'
+complete -c sbl -n '__sbl_at 0 -' -a stop -d 'Stop a foreground or detached sandbox'
+complete -c sbl -n '__sbl_at 0 -' -a logs -d 'Read the user journal by sandbox name'
 complete -c sbl -n '__sbl_at 0 -' -a completion -d 'Install shell completion'
 complete -c sbl -n '__sbl_at 0 -' -a help -d 'Print help for a subcommand'
 complete -c sbl -n '__sbl_at 0 - launch layout-view layout-add layout-remove diff merge remove rm delete stop logs' -a '(__sbl_sandboxes)' -d Sandbox
@@ -149,7 +149,7 @@ complete -c sbl -n '__sbl_at 2 layout-add; or __sbl_at 3 layout-add; or __sbl_at
 
 # launch
 complete -c sbl -n '__sbl_cmd - launch' -s p -l profile -r -F -a '(__sbl_profiles)' -d 'Profile name or YAML file'
-complete -c sbl -n '__sbl_cmd - launch' -s d -l detach -d 'Run as a systemd user service'
+complete -c sbl -n '__sbl_cmd - launch' -s d -l detach -d 'Run in the background with output in the journal'
 complete -c sbl -n '__sbl_at 1 launch' -a '(__fish_complete_command)'
 complete -c sbl -n __sbl_in_program -a '(__sbl_complete_program)'
 

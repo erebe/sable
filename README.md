@@ -8,6 +8,10 @@ This Rust implementation shares the Bash script's disk layout. It uses [linuxuti
 
 Use a recent stable Rust compiler, Linux with unprivileged user namespaces and OverlayFS, and a `bwrap` build with `--overlay` support. Merging also requires `rsync`.
 
+Every launch, including a foreground shell, requires systemd 254 or later with a running user manager, `systemd-run` and `systemctl`. There is no direct-launch fallback. Filesystem operations such as `sbl list --plain`, `sbl diff`, `sbl merge` and `sbl rm` without `-f` don't need the manager.
+
+**Before upgrading**, exit foreground sandboxes and stop detached ones with the old Sable. The new version won't stop launches it can't identify.
+
 ```sh
 cargo build --release --locked
 bin="$PWD/target/release/sbl"
@@ -32,15 +36,15 @@ Review the changes before deciding whether to merge. The merge command prompts b
 
 ## Commands
 
-Use `sbl NAME` or `sbl launch NAME` to open a shell in a new or saved sandbox. Without a program, Sable runs the [saved program](#starting-program-and-directory): the one given when the sandbox was created, or else the profile's `exec`. Otherwise it runs `$SHELL` in the current terminal and falls back to `/bin/sh` when `$SHELL` is unset or empty. To run a specific program, put it after the name and optional profile. Arguments after the program go directly to it. To run a program whose name matches a subcommand, use `sbl launch demo rm example.txt` or `sbl demo -- rm example.txt`. The command `sbl rm NAME` deletes a saved sandbox.
+Use `sbl NAME` or `sbl launch NAME` to create or reopen a sandbox. Without a program, Sable runs the [saved program](#starting-program-and-directory) or, in the foreground only, `$SHELL` (default `/bin/sh`). To run a specific program, put it after the name and optional profile. Arguments after the program go directly to it. To run a program whose name matches a subcommand, use `sbl launch demo rm example.txt` or `sbl demo -- rm example.txt`. The command `sbl rm NAME` deletes a saved sandbox.
 
 | Invocation | Effect |
 | --- | --- |
 | `sbl [launch] NAME [-p NAME_OR_FILE] PROGRAM [ARGS...]` | Create a sandbox or run a command with its saved mount layout. |
 | `sbl [launch] NAME [-p NAME_OR_FILE]` | Create or reopen a sandbox and run its saved program or a shell. |
-| `sbl [launch] -d NAME [PROGRAM [ARGS...]]` | Start the sandbox as a systemd user service and return. See [Run in the background](#run-in-the-background). |
-| `sbl stop NAME` | Stop a sandbox started with `-d`. |
-| `sbl logs NAME [-f] [-n COUNT]` | Show the output of a sandbox started with `-d`. `-f` keeps following it, `-n` limits it to the last lines. |
+| `sbl [launch] -d NAME [PROGRAM [ARGS...]]` | [Run in the background](#run-in-the-background) and return once the service starts. |
+| `sbl stop NAME` | [Stop a foreground or detached sandbox](#stop-a-sandbox). |
+| `sbl logs NAME [-f] [-n COUNT]` | Read the user journal for this unit name. `-f` follows new entries, `-n` limits the number of lines. |
 | `sbl list [--plain]` or `sbl ls` | Show the sandboxes of the current store in a table to start, stop or delete them, or print their names. See [Manage sandboxes from the list](#manage-sandboxes-from-the-list). |
 | `sbl layout view NAME [--plain]` | Browse and edit saved mounts in a tree or print a table. See [Change the mounts of a sandbox](#change-the-mounts-of-a-sandbox). |
 | `sbl layout add NAME TYPE PATH [DST]` | Append an explicit mount to an existing sandbox, applied from its next launch. |
@@ -48,29 +52,17 @@ Use `sbl NAME` or `sbl launch NAME` to open a shell in a new or saved sandbox. W
 | `sbl diff NAME [-f PATH]` | List added (A), modified (M), deleted (D) and replaced (R) paths under an absolute path (default `/`). A running sandbox can change during inspection. |
 | `sbl merge NAME [-f PATH] [-F] [-y] [--unsafe-ignore-lock]` | Apply changes under an absolute path (default `/`). `-F` or `--force` overrides timestamp conflicts. `-y` skips the prompt and is required without a terminal. `--unsafe-ignore-lock` merges even when the sandbox is busy (see [Merge behavior](#merge-behavior)). |
 | `sbl completion bash` or `sbl completion fish` | Install Tab completion for the shell. See [Shell completion](#shell-completion). |
-| `sbl remove NAME` or `sbl rm NAME` | Delete the saved sandbox. A running sandbox holds an exclusive lock against removal, merging (unless `--unsafe-ignore-lock`) or a second launch. With `-f` (`--force`), Sable first stops a running or detached sandbox as the list's `x` key does, and does not delete one that does not stop within 15 seconds. It then waits, without a time limit, for the stopped launch's `post_stop` hook to finish, and succeeds if that hook deleted the sandbox itself. |
+| `sbl remove NAME` or `sbl rm NAME` | Delete the saved sandbox unless it is locked. `-f` (`--force`) first [stops the launch](#stop-a-sandbox). |
 
 Both `diff` and `merge` accept `-f PATH` as shorthand for `--filter PATH`. Update any scripts that used `-f` for `--force` to use `-F` instead.
 
 Only `launch` can be omitted. Use subcommands for management operations, for example `sbl list` or `sbl merge demo -y`.
 
-### Manage sandboxes from the list
-
-In a terminal, `sbl list` shows a table of the sandboxes in the current store, with their state, name and a description column that stays empty for now.
-
-| State | Meaning |
-| --- | --- |
-| `stopped` | No process holds the sandbox lock. |
-| `running` | A process holds the lock: a launch in a terminal, or a merge or removal in progress. |
-| `detached` | The lock is held and `sbl-NAME.service` is active, as after `sbl launch -d`. |
-
-Press `s` to start the selected sandbox in the background with its saved program, as `sbl launch -d NAME` does. A sandbox without a saved program shows the error in the status line. Press `x` to stop the sandbox: a detached one as `sbl stop NAME` does, and one running in a terminal by sending SIGTERM to the `sbl` process holding its lock, which forwards it to the program. A merge or removal holding the lock is killed instead. Sable waits up to 15 seconds for the lock to be released and reports a program that ignores SIGTERM, then waits for the stopped `sbl` to finish its `post_stop` hook, so the table freezes while a slow hook runs. Press `r` to restart a running or detached sandbox: Sable stops it as `x` does, then starts its saved program in the background as `s` does, so a sandbox launched in a terminal comes back detached. A sandbox without a saved program is left running. Press `d` to delete the sandbox, as `sbl rm -f NAME` does. A running or detached sandbox is stopped first, as with `x`, and is not deleted if it does not stop. Stop, restart and delete ask first: press `y` to confirm or any other key to cancel. Press `l` to open the selected sandbox's [layout view](#change-the-mounts-of-a-sandbox), as `sbl layout view NAME` does, in any state; quitting it returns to the list. Each action runs `sbl` with its output captured: the status line shows the outcome or the error, and the table reloads. Press `↑`/`↓` or `j`/`k` to move and `q`, `Esc` or `Ctrl-C` to quit.
-
-When standard input or output is not a terminal, or with `--plain`, `sbl list` prints one sandbox name per line instead, for scripts and shell completion.
+Every launch runs as a transient systemd user service, `sbl-NAME.service`. Sable handles profile selection, any [directory picker](#pick-directories-on-first-launch) and validation locally before starting the service. In the foreground, `sbl` waits and returns the program's exit status. It uses a pseudo-terminal if stdin, stdout and stderr are all terminals; otherwise it passes the streams through for pipes and redirection. Closing the terminal requests a stop.
 
 ### Run in the background
 
-`sbl launch -d NAME [PROGRAM [ARGS...]]` (or `--detach`) runs the sandbox as the transient systemd user service `sbl-NAME.service` and returns once it starts. The sandbox keeps running after the terminal closes.
+Use `-d` (`--detach`) to keep running after the terminal closes. There is no terminal or default shell: supply a program or use a saved one, including a profile's `exec`. Logging out can still stop the service if your user manager exits.
 
 ```sh
 sbl launch -d demo my-server --port 8080
@@ -78,12 +70,36 @@ sbl logs demo -f
 sbl stop demo
 ```
 
-- Sable creates or validates the sandbox in the foreground first, so the [directory picker](#pick-directories-on-first-launch) still works and errors such as a busy sandbox appear immediately. The service then reopens the sandbox with its saved config.
-- The service has no terminal, so it needs a program: one on the command line, the saved program, or the profile's `exec`. Sable refuses to detach a bare shell, which would exit at once.
-- The service runs in the current directory with the caller's environment. Sable passes variable names to `systemd-run`, never their values, so secrets stay off the command line. Variables whose value is not UTF-8 are not passed.
-- Output goes to the user journal. `sbl stop` sends SIGTERM to the program in the sandbox and waits for it to exit, so it can clean up first. A program that ignores SIGTERM is killed when systemd's stop timeout runs out.
-- Unit names do not include the store, so two stores cannot run a detached sandbox with the same name at once, and `stop` and `logs` act on whichever one is running.
-- Requires a systemd user session and `systemd-run` from systemd 254 or later.
+Detached output goes to the user journal; foreground output goes to the caller. Unit names are shared across stores for the same user, so two stores can't run the same name at once. Sable won't control another store's service, but `sbl logs` reads by name alone and can show history from other stores and earlier versions.
+
+### Stop a sandbox
+
+`sbl stop`, `sbl rm -f` and the list's stop, restart and delete actions request SIGTERM for the sandboxed program. If shutdown is already underway, they wait rather than signal again. They never signal a process just because it holds the sandbox lock.
+
+- The caller waits up to 15 seconds for program shutdown. A timeout does **not** kill the service: a program that ignores SIGTERM can stay `stopping`. Sable won't delete or restart if the wait times out, service control fails or another launch replaces the original.
+- Once shutdown reaches the [hooks](#hooks), the caller waits without a deadline, even if a hook takes the lock again. A hung hook can block the command or list indefinitely. `sbl rm -f` still requires the exclusive lock to delete, but succeeds if the hook already deleted the sandbox.
+
+### Manage sandboxes from the list
+
+In a terminal, `sbl list` shows the sandboxes in the current store. With `--plain` or redirected stdin or stdout, it prints one name per line without querying systemd.
+
+| State | Meaning |
+| --- | --- |
+| `running` | Foreground launch. |
+| `detached` | Background launch (`-d`). |
+| `stopping` | Shutting down or finishing hooks, even if the lock is free. |
+| `stopped` | No launch and the lock is free. |
+| `busy` | The lock is held without a managed launch, for example by a merge or removal. |
+
+Move with `↑`/`↓` or `j`/`k`. Press `q`, `Esc` or `Ctrl-C` to quit.
+
+- `s` starts the saved program in the background. Without a saved program, the status line shows an error.
+- `x` stops the launch, like `sbl stop NAME`.
+- `r` stops the launch and starts the saved program **detached**, even after a foreground launch. Without a saved program, it leaves the launch running.
+- `d` deletes the sandbox, like `sbl rm -f NAME`.
+- `l` opens the [layout view](#change-the-mounts-of-a-sandbox) in any state. Quitting it returns to the list.
+
+For stop, restart and delete, press `y` to confirm or any other key to cancel. The table reloads and the status line shows the result.
 
 ### Shell completion
 
@@ -142,7 +158,7 @@ Both settings default to `false` and are saved with the sandbox. Without a profi
 
 The optional `env` mapping sets environment variables for the sandboxed program. Values are literal, so `$HOME` stays unexpanded. Use `KEY: ""` for an empty value. Sable always sets `SANDBOX` to the host path and `SANDBOX_NAME` to the sandbox name, overriding any profile values for these keys.
 
-On reopen, the saved assignments override the current host environment. Other variables are inherited on each launch. **Avoid secrets in `env`** because Sable stores these values in plain text in `config.yaml` and passes them as Bubblewrap arguments.
+On each launch, saved assignments override the caller's environment. In both modes Sable forwards only variables with valid shell names and UTF-8 values, excluding systemd variables such as `NOTIFY_SOCKET`. It passes names, not values, on the `systemd-run` command line. **Avoid secrets in `env`** because Sable stores these values in plain text in `config.yaml` and passes them as Bubblewrap arguments.
 
 ### Describe the sandbox to its program
 
@@ -197,7 +213,7 @@ exec: [nvim, .]
 - `ch_dir` is the directory to start in, as an absolute sandbox path. A leading `~` expands to your home directory. It replaces the usual translation of the current host directory, so the directory must exist inside the sandbox or Bubblewrap fails to start.
 - `exec` is the program to run when the command line names none. A string names a single program and is never split. Use a list to pass arguments, for example `exec: [bash, -l]`.
 
-When you create a sandbox with a program on the command line, Sable saves it in `config.yaml` in place of the profile's `exec`. Reopening without a program runs the saved one again, so `sbl demo herdr server` followed later by `sbl demo` starts `herdr server` both times. A program given on reopen runs once and leaves the saved one unchanged. Arguments that are not valid UTF-8 are not saved, and Sable prints a notice. A program on the command line still starts in `ch_dir`. With nothing saved, Sable runs `$SHELL`, then `/bin/sh`.
+When you create a sandbox with a program on the command line, Sable saves it in `config.yaml` in place of the profile's `exec`. Reopening without a program runs the saved one again, so `sbl demo herdr server` followed later by `sbl demo` starts `herdr server` both times. A program given on reopen runs once and leaves the saved one unchanged. Non-UTF-8 arguments reach the program unchanged but cannot be saved; Sable prints a notice. A program on the command line still starts in `ch_dir`.
 
 ### Hooks
 
@@ -221,7 +237,7 @@ Sable runs a hook's commands in order, each one after the previous has exited. A
 - `post_stop` runs after the program and every other sandboxed process have exited, for any reason: a normal exit, a crash, Ctrl-C or `sbl stop`. Sable releases the sandbox lock first, so the hook can run `sbl diff`, `sbl merge` or `sbl rm` on the sandbox. `sbl stop`, `sbl rm -f` and the list's stop, restart and delete wait for the hook to finish before going on.
 - `post_delete` runs after `sbl rm` has deleted the sandbox.
 
-Hooks run outside the sandbox, as you, in the directory where you ran `sbl` and with its environment. Sable adds `SABLE_HOOK` (the hook's name), `SANDBOX_NAME`, `SANDBOX` (the sandbox's host directory, already deleted for `post_delete`) and `SANDBOX_ROOT` (the store). `post_launch` also gets `SANDBOX_PID`, the host PID of the sandboxed program. `post_stop` also gets `SANDBOX_EXIT_STATUS`, the status `sbl` exits with. A hook cannot undo its event: when a command fails, Sable prints a warning and keeps its own exit status. For a detached sandbox, hooks run in the service, and their output goes to the journal.
+Hooks run outside the sandbox, as you, in the directory where you ran `sbl` and with its environment. Sable adds `SABLE_HOOK` (the hook's name), `SANDBOX_NAME`, `SANDBOX` (the sandbox's host directory, already deleted for `post_delete`) and `SANDBOX_ROOT` (the store). `post_launch` also gets `SANDBOX_PID`, the host PID of the sandboxed program. `post_stop` also gets `SANDBOX_EXIT_STATUS`, the status `sbl` exits with. A hook cannot undo its event: when a command fails, Sable prints a warning and keeps its own exit status. `post_launch` and `post_stop` run in the launch service, so their output follows the program's. `post_delete` runs with the removal command.
 
 Like the other settings, hooks are saved in `config.yaml` when the sandbox is created and reused on reopen. Editing the profile later does not change existing sandboxes.
 
@@ -416,7 +432,7 @@ See [How Sable launches a sandbox](docs/launch.md) for diagrams of sandbox creat
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-cargo test -- --include-ignored
+cargo test -- --include-ignored --test-threads=1
 ```
 
-The last command also runs real Bubblewrap sessions. These tests require a checkout on an overlay-compatible filesystem outside `/tmp` and other hidden or temporary locations. They use a temporary sandbox store and exercise merges only on test fixtures.
+The last command also runs real Bubblewrap sessions. These tests require a systemd user manager and a checkout on an overlay-compatible filesystem outside `/tmp` and other hidden or temporary locations. Run them serially because unit names are shared across stores. The tests use a temporary sandbox store and exercise merges only on test fixtures.
