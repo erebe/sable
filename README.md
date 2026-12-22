@@ -41,7 +41,7 @@ Use `sbl NAME` or `sbl launch NAME` to open a shell in a new or saved sandbox. W
 | `sbl [launch] -d NAME [PROGRAM [ARGS...]]` | Start the sandbox as a systemd user service and return. See [Run in the background](#run-in-the-background). |
 | `sbl stop NAME` | Stop a sandbox started with `-d`. |
 | `sbl logs NAME [-f] [-n COUNT]` | Show the output of a sandbox started with `-d`. `-f` keeps following it, `-n` limits it to the last lines. |
-| `sbl list` or `sbl ls` | List named sandboxes in the current store. |
+| `sbl list [--plain]` or `sbl ls` | Show the sandboxes of the current store in a table to start, stop or delete them, or print their names. See [Manage sandboxes from the list](#manage-sandboxes-from-the-list). |
 | `sbl layout view NAME [--plain]` | Browse and edit saved mounts in a tree or print a table. See [Change the mounts of a sandbox](#change-the-mounts-of-a-sandbox). |
 | `sbl layout add NAME TYPE PATH [DST]` | Append an explicit mount to an existing sandbox, applied from its next launch. |
 | `sbl layout remove NAME DST` or `sbl layout rm NAME DST` | Remove an explicit mount by its sandbox destination, effective on the next launch. |
@@ -53,6 +53,20 @@ Use `sbl NAME` or `sbl launch NAME` to open a shell in a new or saved sandbox. W
 Both `diff` and `merge` accept `-f PATH` as shorthand for `--filter PATH`. Update any scripts that used `-f` for `--force` to use `-F` instead.
 
 Only `launch` can be omitted. Use subcommands for management operations, for example `sbl list` or `sbl merge demo -y`.
+
+### Manage sandboxes from the list
+
+In a terminal, `sbl list` shows a table of the sandboxes in the current store, with their state, name and a description column that stays empty for now.
+
+| State | Meaning |
+| --- | --- |
+| `stopped` | No process holds the sandbox lock. |
+| `running` | A process holds the lock: a launch in a terminal, or a merge or removal in progress. |
+| `detached` | The lock is held and `sbl-NAME.service` is active, as after `sbl launch -d`. |
+
+Press `s` to start the selected sandbox in the background with its saved program, as `sbl launch -d NAME` does. A sandbox without a saved program shows the error in the status line. Press `x` to stop a detached sandbox, as `sbl stop NAME` does. A sandbox running in a terminal must be stopped from that terminal. Press `d` to delete the sandbox, as `sbl rm NAME` does, then `y` to confirm or any other key to keep it. Each action runs `sbl` with its output captured: the status line shows the outcome or the error, and the table reloads. Press `r` to reload, `↑`/`↓` or `j`/`k` to move and `q`, `Esc` or `Ctrl-C` to quit.
+
+When standard input or output is not a terminal, or with `--plain`, `sbl list` prints one sandbox name per line instead, for scripts and shell completion.
 
 ### Run in the background
 
@@ -84,7 +98,7 @@ Without bash-completion, bash does not read that directory. The command says so,
 
 Tab then completes:
 
-- subcommands and their options, and existing sandbox names wherever a `NAME` goes, including the short form `sbl NAME`. Names come from `sbl list` at each Tab, using the store given by `--sandbox-root` on the command line or `SANDBOX_ROOT`.
+- subcommands and their options, and existing sandbox names wherever a `NAME` goes, including the short form `sbl NAME`. Names come from `sbl list --plain` at each Tab, using the store given by `--sandbox-root` on the command line or `SANDBOX_ROOT`.
 - profile names from `$XDG_CONFIG_HOME/sable/profile.d` after `-p`, along with file paths.
 - the program after the sandbox name, then its arguments using that program's own completion (in bash, this needs bash-completion).
 - directories after `--sandbox-root` and `-f`/`--filter`.

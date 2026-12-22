@@ -124,7 +124,7 @@ complete -c sbl -n '__sbl_at 0 -' -s V -l version -d 'Print version'
 
 # Subcommands, and sandbox names for 'sbl NAME'
 complete -c sbl -n '__sbl_at 0 -' -a launch -d 'Run a program in a sandbox (default)'
-complete -c sbl -n '__sbl_at 0 -' -a 'list ls' -d 'List named sandboxes'
+complete -c sbl -n '__sbl_at 0 -' -a 'list ls' -d 'List, start, stop or delete sandboxes'
 complete -c sbl -n '__sbl_at 0 -' -a layout -d 'Browse saved mounts or change explicit mounts'
 complete -c sbl -n '__sbl_at 0 -' -a diff -d 'Show changes in a sandbox'
 complete -c sbl -n '__sbl_at 0 -' -a merge -d 'Apply a sandbox\'s changes to the host'
