@@ -8,9 +8,10 @@ use super::{
 use crate::{
     command::{
         launch,
-        layout::mount_table::{self, Kind, Origin, Row as Mount, cell},
+        layout::mount_table::{self, Kind, Origin, Row as Mount},
     },
     store::Store,
+    utils::display::one_line,
 };
 use anyhow::{Context, Result};
 use ratatui::{
@@ -276,7 +277,7 @@ fn details<'a>(node: &'a Node<'_>) -> Text<'a> {
             )
         }
         None => (
-            cell(node.path).into(),
+            one_line(node.path).into(),
             " Host source  ",
             "Directory · no mount",
         ),
@@ -333,7 +334,7 @@ fn label(tree: &Tree, index: usize, max_guides: usize) -> Line<'static> {
     } else {
         "  "
     };
-    let mut name = cell(node.path.file_name().map(Path::new).unwrap_or(node.path));
+    let mut name = one_line(node.path.file_name().map(Path::new).unwrap_or(node.path));
     if let Some(mount) = node.mount
         && mount.kind == Kind::Symlink
         && let Some(target) = &mount.src

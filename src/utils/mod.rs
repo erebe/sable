@@ -1,6 +1,7 @@
 //! Shared Linux filesystem helpers.
 
 pub mod bwrap;
+pub mod display;
 pub mod dns_resolver;
 pub mod gpu;
 pub mod lock_holders;

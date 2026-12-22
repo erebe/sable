@@ -2,7 +2,7 @@
 
 use crate::{
     command::launch::{LaunchPlan, Step, entry_step},
-    utils::{bwrap::Bind, mounts::Entry},
+    utils::{bwrap::Bind, display::one_line, mounts::Entry},
 };
 use anyhow::{Result, bail};
 use std::{fmt::Write, path::Path};
@@ -92,8 +92,8 @@ impl<'a> Row<'a> {
             path: &entry.path,
             origin,
             kind,
-            dst: cell(&entry.path),
-            src: src.as_deref().map(cell),
+            dst: one_line(&entry.path),
+            src: src.as_deref().map(one_line),
         })
     }
 }
@@ -141,19 +141,6 @@ pub fn render(rows: &[Row]) -> Result<String> {
         }
     }
     Ok(table)
-}
-
-/// Escape controls so each mount stays on one line in either view.
-pub fn cell(path: &Path) -> String {
-    let mut cell = String::new();
-    for c in path.display().to_string().chars() {
-        if c.is_control() {
-            cell.extend(c.escape_default());
-        } else {
-            cell.push(c);
-        }
-    }
-    cell
 }
 
 #[cfg(test)]
