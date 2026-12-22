@@ -810,6 +810,20 @@ layout:
 }
 
 #[test]
+fn containers_without_network_are_rejected_before_creating_a_sandbox() {
+    let f = Fixture::new();
+    let profile = f.dir.path().join("offline.yaml");
+    fs::write(
+        &profile,
+        "match_name: '.*'\ncontainers: true\nno_net: true\n",
+    )
+    .unwrap();
+    let err = f.err(&["demo", "-p", profile.to_str().unwrap(), "true"]);
+    assert!(err.contains("containers and no_net"), "{err}");
+    assert!(!f.store.join("demo").exists());
+}
+
+#[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn subid_files_appear_empty_and_read_only_without_changing_the_overlay() {
     let f = Fixture::new();

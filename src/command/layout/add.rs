@@ -189,6 +189,7 @@ mod tests {
             no_net: false,
             no_dbus: false,
             expose_layout: false,
+            containers: false,
             env: Default::default(),
             ch_dir: None,
             exec: None,

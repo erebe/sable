@@ -330,6 +330,7 @@ mod tests {
             no_net: false,
             no_dbus: false,
             expose_layout: false,
+            containers: false,
             env: BTreeMap::new(),
             ch_dir: None,
             exec: None,

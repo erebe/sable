@@ -10,7 +10,7 @@ use std::{
 use super::{
     config, extra,
     profile::{self, AutoMode, AutoMount, Profile, ProfileLayout},
-    validate_path,
+    validate_containers, validate_path,
 };
 use crate::{
     cli::Launch,
@@ -34,6 +34,8 @@ pub struct LaunchPlan {
     pub no_dbus: bool,
     /// Whether to describe the mounts in a read-only file inside the sandbox.
     pub expose_layout: bool,
+    /// Whether to run a private Podman service and share its API socket.
+    pub containers: bool,
     /// Environment variables from the profile that override inherited values on each launch.
     pub env: BTreeMap<String, String>,
     /// Sandbox directory to start in, overriding the translated host working directory.
@@ -67,6 +69,7 @@ impl LaunchPlan {
         if let Some(dir) = &plan.ch_dir {
             validate_path("ch_dir", dir).context("validating saved profile")?;
         }
+        validate_containers(plan.containers, plan.no_net).context("validating saved profile")?;
         Ok((sandbox, plan))
     }
 
@@ -104,6 +107,7 @@ impl LaunchPlan {
             no_net: profile.no_net,
             no_dbus: profile.no_dbus,
             expose_layout: profile.expose_layout,
+            containers: profile.containers,
             env: profile.env.0,
             ch_dir: profile.ch_dir,
             exec: profile.exec.map(|exec| exec.0),

@@ -45,6 +45,9 @@ pub struct Profile {
     /// Describe the mounts in `$SANDBOX_LAYOUT` for the program inside.
     #[serde(default)]
     pub expose_layout: bool,
+    /// Run a private Podman service for the sandbox and share its API socket.
+    #[serde(default)]
+    pub containers: bool,
     #[serde(default)]
     pub env: EnvVariables,
     /// Sandbox directory to start in instead of the translated host working directory.
@@ -67,6 +70,7 @@ impl Default for Profile {
             no_net: false,
             no_dbus: false,
             expose_layout: false,
+            containers: false,
             env: EnvVariables::default(),
             ch_dir: None,
             exec: None,
@@ -90,6 +94,7 @@ pub fn resolve(args: &Launch) -> Result<Option<(PathBuf, Profile)>> {
             Some(dir) => paths::resolve_path("ch_dir", dir, home),
             None => Ok(()),
         })
+        .and_then(|()| super::validate_containers(profile.containers, profile.no_net))
         .with_context(|| format!("resolving profile {}", file.display()))?;
     Ok(Some((file, profile)))
 }
@@ -177,6 +182,7 @@ mod tests {
             r#"
 match_name: '^test$'
 expose_layout: true
+containers: true
 ch_dir: ~/work
 exec: [bash, -l]
 layout:
@@ -201,6 +207,7 @@ layout:
         let (selected, profile) = resolve(&args)?.unwrap();
         assert_eq!(selected, file);
         assert!(profile.expose_layout);
+        assert!(profile.containers);
         assert_eq!(profile.ch_dir, Some(home.path().join("work")));
         assert_eq!(profile.exec.unwrap().0.into_vec(), ["bash", "-l"]);
         assert_eq!(profile.layout.auto.root, home.path().canonicalize()?);

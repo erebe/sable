@@ -38,6 +38,16 @@ pub(super) fn saved_hooks(sandbox: &Sandbox) -> Result<Hooks> {
     config::load_hooks(sandbox)
 }
 
+/// The Podman service shares the host network, so a sandbox without network could
+/// not reach the ports its containers publish.
+fn validate_containers(containers: bool, no_net: bool) -> Result<()> {
+    ensure!(
+        !(containers && no_net),
+        "containers and no_net cannot both be set: the sandbox could not reach its containers"
+    );
+    Ok(())
+}
+
 fn validate_path(field: &str, path: &Path) -> Result<()> {
     ensure!(
         path.is_absolute() && !path.components().any(|c| c == Component::ParentDir),
@@ -45,4 +55,17 @@ fn validate_path(field: &str, path: &Path) -> Result<()> {
         path.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn containers_need_the_network() {
+        assert!(validate_containers(true, true).is_err());
+        for (containers, no_net) in [(true, false), (false, true), (false, false)] {
+            assert!(validate_containers(containers, no_net).is_ok());
+        }
+    }
 }
