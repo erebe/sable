@@ -1,6 +1,6 @@
 //! Run the table's actions on a sandbox.
 //!
-//! Start and delete, and stopping a detached sandbox, run `sbl` itself with captured
+//! Starting, deleting and stopping a detached sandbox run `sbl` itself with captured
 //! output, so they behave exactly like the matching subcommand (detach checks, locks,
 //! post_delete hooks) while hook and systemctl output cannot draw over the table.
 
@@ -26,7 +26,7 @@ pub(super) enum Action {
     Start,
     /// Stop a detached sandbox like 'sbl stop NAME', or a launch in a terminal with SIGTERM.
     Stop,
-    /// Delete the sandbox and its saved changes, like 'sbl rm NAME'.
+    /// Stop the sandbox if it runs, then delete it and its saved changes like 'sbl rm NAME'.
     Delete,
 }
 
@@ -39,7 +39,7 @@ pub(super) enum Status {
 
 impl Action {
     /// Why the action does not apply to a sandbox in this state, if it does not.
-    /// Deletion always runs: the removal itself reports a busy sandbox.
+    /// Deletion always applies: it stops a running sandbox first.
     pub(super) fn refusal(self, name: &str, state: State) -> Option<String> {
         match (self, state) {
             (Self::Start, State::Running | State::Detached) => {
@@ -51,11 +51,16 @@ impl Action {
     }
 
     /// The question to confirm before an action that stops programs or loses data.
-    pub(super) fn confirmation(self, name: &str) -> Option<String> {
-        match self {
-            Self::Start => None,
-            Self::Stop => Some(format!("Stop {name} and the programs running in it?")),
-            Self::Delete => Some(format!("Delete {name} and all its saved changes?")),
+    pub(super) fn confirmation(self, name: &str, state: State) -> Option<String> {
+        match (self, state) {
+            (Self::Start, _) => None,
+            (Self::Stop, _) => Some(format!("Stop {name} and the programs running in it?")),
+            (Self::Delete, State::Stopped) => {
+                Some(format!("Delete {name} and all its saved changes?"))
+            }
+            (Self::Delete, State::Running | State::Detached) => Some(format!(
+                "Stop {name}, then delete it and all its saved changes?"
+            )),
         }
     }
 
@@ -73,7 +78,7 @@ impl Action {
         let result = match self {
             Self::Start => sbl(store, &["launch", "--detach"], name),
             Self::Stop => stop(store, name),
-            Self::Delete => sbl(store, &["remove"], name),
+            Self::Delete => stop(store, name).and_then(|()| sbl(store, &["remove"], name)),
         };
         match result {
             Ok(()) => {
@@ -198,6 +203,23 @@ mod tests {
                 "{action:?} {state:?}"
             );
         }
+    }
+
+    #[test]
+    fn deleting_a_running_sandbox_says_it_stops_it_first() {
+        assert_eq!(
+            Action::Delete
+                .confirmation("demo", State::Detached)
+                .as_deref(),
+            Some("Stop demo, then delete it and all its saved changes?")
+        );
+        assert_eq!(
+            Action::Delete
+                .confirmation("demo", State::Stopped)
+                .as_deref(),
+            Some("Delete demo and all its saved changes?")
+        );
+        assert_eq!(Action::Start.confirmation("demo", State::Stopped), None);
     }
 
     #[test]

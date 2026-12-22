@@ -77,7 +77,7 @@ impl Screen {
             return Step::Stay;
         }
         let name = entry.name.clone();
-        match action.confirmation(&name) {
+        match action.confirmation(&name, entry.state) {
             Some(question) => {
                 self.confirm = Some(Confirm {
                     action,
