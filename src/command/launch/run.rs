@@ -10,7 +10,10 @@ use super::{
 };
 use crate::{
     cli::Launch,
-    command::hooks::{self, Event, Target},
+    command::{
+        hooks::{self, Event, Target},
+        systemd_service,
+    },
     store::{Sandbox, Store},
     utils::bwrap::Bwrap,
 };
@@ -30,6 +33,9 @@ pub(super) fn run(store: Store, args: Launch, sandbox: Sandbox, plan: LaunchPlan
     };
     let steps = mount_sequence::assemble(&plan, &session, &identity)?;
     let mut bwrap = Bwrap::new();
+    for key in systemd_service::SERVICE_MANAGER_VARIABLES {
+        bwrap.remove_env(key);
+    }
     for step in steps {
         apply(&mut bwrap, &sandbox, step)?;
     }
@@ -46,6 +52,10 @@ pub(super) fn run(store: Store, args: Launch, sandbox: Sandbox, plan: LaunchPlan
     // Stop the containers before releasing the lock, so the next launch starts
     // a new service on storage that no one else uses.
     drop(service);
+    // A notification failure must not skip the hooks or change the exit status.
+    if let Err(error) = systemd_service::notify_hooks() {
+        eprintln!("Warning: {error:#}");
+    }
     // Let a hook call sbl on this sandbox, for example to merge its changes.
     drop(sandbox);
     if let Some(thread) = post_launch.flatten() {

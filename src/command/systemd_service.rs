@@ -1,16 +1,28 @@
-//! Run sandboxes as systemd user services so they outlive the terminal that started them.
+//! Start and control a transient user service for each sandbox launch.
 
+mod foreground;
+mod identity;
+
+use crate::store::Store;
 use anyhow::{Context, Result, ensure};
+pub(super) use identity::{Service, lookup};
 use std::{
     env,
     ffi::OsString,
+    os::{
+        linux::net::SocketAddrExt,
+        unix::{
+            ffi::OsStrExt,
+            net::{SocketAddr, UnixDatagram},
+        },
+    },
     path::Path,
-    process::{Command, Stdio},
+    process::Command,
 };
 
 /// Variables that the service manager sets for each service. The caller's values describe
 /// the caller's own service and would override the ones systemd gives the new service.
-const SERVICE_MANAGER_VARIABLES: &[&str] = &[
+pub(super) const SERVICE_MANAGER_VARIABLES: &[&str] = &[
     "INVOCATION_ID",
     "JOURNAL_STREAM",
     "LISTEN_FDNAMES",
@@ -31,35 +43,75 @@ pub(super) fn unit(name: &str) -> String {
     format!("sbl-{name}.service")
 }
 
+/// Check that the manager is reachable and the unit name is free.
+pub(super) fn check_available(store: &Store, name: &str) -> Result<()> {
+    ensure!(lookup(store, name)?.is_none(), "sandbox {name} is busy");
+    Ok(())
+}
+
+/// A hidden subcommand alone must not enable an unmanaged launch.
+pub(super) fn verify_worker(store: &Store, name: &str) -> Result<()> {
+    let id = env::var("INVOCATION_ID").context("worker requires a systemd user service")?;
+    let service = lookup(store, name)?.context("worker has no sandbox service")?;
+    ensure!(
+        service.invocation == id && service.main_pid == std::process::id() && !service.stopping,
+        "worker is not the main process of {}",
+        unit(name)
+    );
+    Ok(())
+}
+
+/// Report the boundary even when a hook immediately acquires the lock for a merge.
+pub(super) fn notify_hooks() -> Result<()> {
+    let path = env::var_os("NOTIFY_SOCKET").context("missing systemd notification socket")?;
+    let address = match path.as_bytes().strip_prefix(b"@") {
+        Some(name) => SocketAddr::from_abstract_name(name),
+        None => SocketAddr::from_pathname(path),
+    }
+    .context("reading systemd notification address")?;
+    let socket = UnixDatagram::unbound().context("opening systemd notification socket")?;
+    socket
+        .send_to_addr(format!("STATUS={}", identity::HOOKS).as_bytes(), &address)
+        .context("notifying systemd of hook phase")?;
+    Ok(())
+}
+
 /// Start `program args` as a transient user service named after the sandbox.
 pub(super) fn start(
+    store: &Store,
     name: &str,
-    description: &str,
+    detached: bool,
     program: &Path,
     args: &[OsString],
 ) -> Result<()> {
+    let description = identity::description(store, detached)?;
     let variables = forwarded_variables(env::vars_os());
-    run(start_command(
+    let command = start_command(
         &unit(name),
-        description,
+        &description,
         &variables,
         program,
         args,
-    ))
+        detached,
+    );
+    if detached {
+        run(command)
+    } else {
+        foreground::run(command, store, name, &description)
+    }
 }
 
-pub(super) fn stop(name: &str) -> Result<()> {
-    run(stop_command(&unit(name)))
-}
-
-/// Whether the sandbox runs as a service. A missing systemctl means no service runs.
-pub(super) fn is_active(name: &str) -> bool {
-    is_active_command(&unit(name))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+/// Capture manager output so it cannot draw over the list table.
+pub(super) fn request_stop(name: &str) -> Result<()> {
+    let output = stop_command(&unit(name))
+        .output()
+        .context("running systemctl stop")?;
+    ensure!(
+        output.status.success(),
+        "systemctl failed stopping {name}: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
 }
 
 pub(super) fn logs(name: &str, follow: bool, lines: Option<u32>) -> Result<()> {
@@ -72,6 +124,7 @@ fn start_command(
     variables: &[String],
     program: &Path,
     args: &[OsString],
+    detached: bool,
 ) -> Command {
     let mut command = Command::new("systemd-run");
     command.args([
@@ -85,10 +138,16 @@ fn start_command(
         "--service-type=exec",
         // Pass program arguments verbatim, without systemd's $VARIABLE expansion.
         "--expand-environment=no",
-        // Stop signals sbl alone, which owns shutting the sandbox down. The stop
-        // timeout still sends SIGKILL to every process in the unit.
+        // Only the worker gets SIGTERM. Sable times program shutdown separately
+        // so systemd never kills a slow post_stop hook at its usual deadline.
         "--property=KillMode=mixed",
+        "--property=TimeoutStopSec=infinity",
+        "--property=NotifyAccess=main",
     ]);
+    if !detached {
+        // Together these choose a PTY only if all three streams are terminals.
+        command.args(["--wait", "--pty", "--pipe"]);
+    }
     command
         .arg(format!("--unit={unit}"))
         .arg(format!("--description={description}"));
@@ -103,13 +162,7 @@ fn start_command(
 
 fn stop_command(unit: &str) -> Command {
     let mut command = Command::new("systemctl");
-    command.args(["--user", "stop", unit]);
-    command
-}
-
-fn is_active_command(unit: &str) -> Command {
-    let mut command = Command::new("systemctl");
-    command.args(["--user", "is-active", "--quiet", unit]);
+    command.args(["--user", "--no-block", "stop", unit]);
     command
 }
 
@@ -182,7 +235,8 @@ mod tests {
             "Sable sandbox demo",
             &["HOME".into(), "API_TOKEN".into()],
             Path::new("/bin/sbl"),
-            &["launch".into(), "demo".into(), "--".into(), "a b".into()],
+            &["__worker".into(), "demo".into(), "--".into(), "a b".into()],
+            true,
         );
         assert_eq!(command.get_program(), "systemd-run");
         let args = args(&command);
@@ -200,20 +254,16 @@ mod tests {
         ] {
             assert!(options.contains(&OsStr::new(expected)), "{expected}");
         }
-        assert_eq!(program, ["--", "/bin/sbl", "launch", "demo", "--", "a b"]);
+        assert_eq!(program, ["--", "/bin/sbl", "__worker", "demo", "--", "a b"]);
     }
 
     #[test]
     fn stop_and_logs_target_the_sandbox_unit() {
         let stop = stop_command("sbl-demo.service");
         assert_eq!(stop.get_program(), "systemctl");
-        assert_eq!(args(&stop), ["--user", "stop", "sbl-demo.service"]);
-
-        let active = is_active_command("sbl-demo.service");
-        assert_eq!(active.get_program(), "systemctl");
         assert_eq!(
-            args(&active),
-            ["--user", "is-active", "--quiet", "sbl-demo.service"]
+            args(&stop),
+            ["--user", "--no-block", "stop", "sbl-demo.service"]
         );
 
         let logs = logs_command("sbl-demo.service", false, None);

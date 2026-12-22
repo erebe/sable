@@ -21,7 +21,8 @@ use hooks::{Event, Target};
 pub fn run(cli: Cli) -> Result<()> {
     let store = Store::new(&cli.sandbox_root)?;
     match cli.command()? {
-        Command::Launch(args) => launch::run(store, args),
+        Command::Launch(args) => launch::start(&store, args),
+        Command::Worker(args) => launch::worker(store, args),
         Command::List { plain } => list::run(&store, plain),
         Command::Remove { name, force } => remove(&store, name, force),
         Command::Layout(command) => layout::run(&store, command),
@@ -39,7 +40,7 @@ pub fn run(cli: Cli) -> Result<()> {
             };
             merge::run(&store, selection, force, yes, lock)
         }
-        Command::Stop { name } => systemd_service::stop(&name),
+        Command::Stop { name } => stop::stop(&store, &name),
         Command::Logs {
             name,
             follow,
@@ -51,13 +52,17 @@ pub fn run(cli: Cli) -> Result<()> {
 
 fn remove(store: &Store, name: String, force: bool) -> Result<()> {
     if force {
-        stop::stop(store, &name, systemd_service::stop)?;
+        stop::stop_if_running(store, &name)?;
         // Its post_stop hook may have deleted it already, running post_delete too.
         if !store.contains(&name)? {
             return Ok(());
         }
     }
     let sandbox = store.open(&name, Mode::Modify)?;
+    if force {
+        // A replacement may be starting or running hooks without the runtime lock.
+        systemd_service::check_available(store, &name)?;
+    }
     // Removing the sandbox deletes its config, so read the hook first. A damaged
     // config must not prevent removing the sandbox.
     let commands = launch::saved_hooks(&sandbox)

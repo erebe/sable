@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     cli::Launch,
-    command::{argv::Argv, hooks::Hooks},
+    command::{argv::Argv, hooks::Hooks, systemd_service},
     store::{Mode, Sandbox, Store},
     utils::mounts::{Entry, EntryKind, Layout, Mounts},
 };
@@ -50,13 +50,15 @@ pub struct LaunchPlan {
 impl LaunchPlan {
     pub fn prepare_sandbox(store: &Store, args: &Launch) -> Result<(Sandbox, Self)> {
         if store.contains(&args.name)? {
-            Self::load_existing_sandbox(store, args)
+            let prepared = Self::load_existing_sandbox(store, args)?;
+            systemd_service::check_available(store, &args.name)?;
+            Ok(prepared)
         } else {
             Self::create_new_sandbox(store, args)
         }
     }
 
-    fn load_existing_sandbox(store: &Store, args: &Launch) -> Result<(Sandbox, Self)> {
+    pub(super) fn load_existing_sandbox(store: &Store, args: &Launch) -> Result<(Sandbox, Self)> {
         let sandbox = store.open(&args.name, Mode::Modify)?;
         let plan = config::load(&sandbox)?;
         if args.profile.is_some() {
@@ -81,6 +83,8 @@ impl LaunchPlan {
             None => Self::discover(Profile::default(), &store.root, &args.dirs.xdg_roots)?,
         };
         plan.exec = creation_exec(&args.argv, plan.exec.take())?;
+        // A missing user manager must not leave a new sandbox behind.
+        systemd_service::check_available(store, &args.name)?;
         let sandbox = store.open(&args.name, Mode::Create)?;
         config::save(&sandbox, &plan).context("saving sandbox config")?;
         Ok((sandbox, plan))

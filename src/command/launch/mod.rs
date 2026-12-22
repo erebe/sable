@@ -20,20 +20,9 @@ pub use profile::{Mappings, Mount, Sources};
 use anyhow::{Result, ensure};
 use std::path::{Component, Path};
 
-use crate::{
-    cli::Launch,
-    command::hooks::Hooks,
-    store::{Sandbox, Store},
-};
+use crate::{command::hooks::Hooks, store::Sandbox};
 
-pub(super) fn run(store: Store, args: Launch) -> Result<()> {
-    let (sandbox, plan) = LaunchPlan::prepare_sandbox(&store, &args)?;
-    if args.detach {
-        service::start(&store, args, sandbox, plan)
-    } else {
-        run::run(store, args, sandbox, plan)
-    }
-}
+pub(super) use service::{start, worker};
 
 /// Hooks saved in the sandbox's config, read before `sbl rm` deletes it.
 pub(super) fn saved_hooks(sandbox: &Sandbox) -> Result<Hooks> {

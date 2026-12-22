@@ -1,6 +1,5 @@
 //! The on-disk layout and advisory locks are shared with the Bash version.
 
-use crate::utils::lock_holders;
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
     fs::OFlags,
@@ -9,10 +8,7 @@ use rustix::{
 use std::{
     fs::{self, DirBuilder, File, Permissions, TryLockError},
     io::ErrorKind,
-    os::{
-        fd::OwnedFd,
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-    },
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -126,13 +122,6 @@ impl Store {
                 Err(error).with_context(|| format!("probing sandbox {name}"))
             }
         }
-    }
-
-    /// Send SIGTERM to the processes holding the sandbox lock, and return a pidfd for each
-    /// one that got it. A launch forwards it to its program and releases the lock once
-    /// everything exits, then runs its post_stop hook before exiting itself.
-    pub fn terminate_lock_holders(&self, name: &str) -> Result<Vec<OwnedFd>> {
-        lock_holders::terminate(&self.inspect(name)?.join(LOCK))
     }
 
     /// The named sandbox's directory, whether or not it exists.

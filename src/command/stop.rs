@@ -1,39 +1,33 @@
-//! Find out whether a sandbox runs, and stop it through whatever runs it.
+//! Stop only a systemd invocation that belongs to this store, never a lock holder.
 
-use crate::{command::systemd_service, store::Store};
-use anyhow::{Context, Result, ensure};
-use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
-    io::Errno,
-};
+use super::systemd_service::{self, Service, lookup};
+use crate::store::Store;
+use anyhow::{Result, ensure};
 use std::{
-    os::fd::OwnedFd,
     thread,
     time::{Duration, Instant},
 };
 
-/// How long a stopped sandbox may take to release its lock. A launch in a terminal
-/// forwards SIGTERM to its program, which may need time to clean up.
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Whether a sandbox runs, and whether the service manager owns it.
+/// The runtime lock alone does not distinguish a launch from a merge or removal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum State {
     Stopped,
-    /// Held by a launch in a terminal, or by a merge or removal.
     Running,
-    /// Started with 'launch -d' and running as a user service.
     Detached,
+    Stopping,
+    Busy,
 }
 
 impl State {
     pub(super) fn of(store: &Store, name: &str) -> Result<Self> {
-        Ok(if !store.is_running(name)? {
-            Self::Stopped
-        } else if systemd_service::is_active(name) {
-            Self::Detached
-        } else {
-            Self::Running
+        Ok(match lookup(store, name)? {
+            Some(service) if service.stopping || service.hooks => Self::Stopping,
+            Some(service) if service.detached => Self::Detached,
+            Some(_) => Self::Running,
+            None if store.is_running(name)? => Self::Busy,
+            None => Self::Stopped,
         })
     }
 
@@ -42,100 +36,72 @@ impl State {
             Self::Stopped => "stopped",
             Self::Running => "running",
             Self::Detached => "detached",
+            Self::Stopping => "stopping",
+            Self::Busy => "busy",
         }
     }
 }
 
-/// Stop the sandbox through whatever runs it, read now, and wait until it has stopped
-/// and its post_stop hook has finished. The hook may have deleted the sandbox.
-/// `stop_service` stops a detached sandbox's user service: the table runs 'sbl stop'
-/// with captured output so systemctl cannot draw over it.
-pub(super) fn stop(
-    store: &Store,
-    name: &str,
-    stop_service: impl FnOnce(&str) -> Result<()>,
-) -> Result<()> {
-    match State::of(store, name)? {
-        State::Stopped => Ok(()),
-        // systemctl returns once the service, post_stop hook included, has exited.
-        State::Detached => {
-            stop_service(name)?;
-            wait_until_released(store, name, || Ok(false))
-        }
-        // A launch in a terminal forwards SIGTERM to its program and exits with it.
-        // A merge or removal holding the lock is killed.
-        State::Running => {
-            let holders = store.terminate_lock_holders(name)?;
-            ensure!(
-                !holders.is_empty(),
-                "cannot find the process running {name}: it may belong to another user"
-            );
-            // A launch releases the lock before running post_stop, which may lock the
-            // sandbox again or delete it: only the launch's exit means it is done.
-            let now = Timespec::default();
-            wait_until_released(store, name, || all_exited(&holders, Some(&now)))?;
-            all_exited(&holders, None)?;
-            Ok(())
-        }
-    }
+/// An explicit stop requires a running sandbox; forced removal also accepts a stopped one.
+pub(super) fn stop(store: &Store, name: &str) -> Result<()> {
+    ensure!(stop_if_running(store, name)?, "{name} is not running");
+    Ok(())
 }
 
-/// Wait up to `STOP_TIMEOUT` for the sandbox to release its lock, or for `exited` to
-/// report that whatever held it is gone.
-fn wait_until_released(
-    store: &Store,
-    name: &str,
-    mut exited: impl FnMut() -> Result<bool>,
-) -> Result<()> {
-    let deadline = Instant::now() + STOP_TIMEOUT;
-    while holds_lock(store, name)? && !exited()? {
+pub(super) fn stop_if_running(store: &Store, name: &str) -> Result<bool> {
+    // Validate the sandbox even if the manager knows no such unit. A missing
+    // sandbox is only success after a hook had the opportunity to remove it.
+    let busy = store.is_running(name)?;
+    let Some(service) = lookup(store, name)? else {
+        ensure!(!busy, "sandbox {name} is busy without a managed service");
+        return Ok(false);
+    };
+    stop_service(store, name, service)?;
+    Ok(true)
+}
+
+/// The caller may have obtained the identity during foreground cancellation. Check
+/// it again before stopping by name, and never follow a replacement invocation.
+pub(super) fn stop_service(store: &Store, name: &str, expected: Service) -> Result<()> {
+    let start = Instant::now();
+    let mut requested = expected.stopping || expected.hooks;
+    let mut hooks = expected.hooks;
+    while let Some(current) = lookup(store, name)? {
         ensure!(
-            Instant::now() < deadline,
-            "{name} is still running after {} s: its program may ignore SIGTERM",
-            STOP_TIMEOUT.as_secs()
+            current.invocation == expected.invocation
+                && current.description == expected.description,
+            "service for {name} was replaced while stopping"
         );
+        hooks |= current.hooks;
+        if !requested && !current.stopping && !hooks {
+            systemd_service::request_stop(name)?;
+        }
+        requested = true;
+        // A hook can run a long merge, taking the lock again, or delete its own
+        // sandbox. Only completion of the unit ends the wait, not lock release.
+        check_deadline(name, hooks, start.elapsed())?;
         thread::sleep(Duration::from_millis(100));
     }
     Ok(())
 }
 
-/// A sandbox deleted meanwhile, by its own post_stop hook for example, no longer runs.
-fn holds_lock(store: &Store, name: &str) -> Result<bool> {
-    match store.is_running(name) {
-        Err(_) if !store.contains(name)? => Ok(false),
-        result => result,
-    }
-}
-
-/// Whether every process behind `pidfds` has exited, waiting at most `timeout` for it,
-/// or with no limit when it is `None`. A pidfd becomes readable when its process exits.
-fn all_exited(pidfds: &[OwnedFd], timeout: Option<&Timespec>) -> Result<bool> {
-    for pidfd in pidfds {
-        let mut fds = [PollFd::new(pidfd, PollFlags::IN)];
-        let ready = loop {
-            match poll(&mut fds, timeout) {
-                Err(Errno::INTR) => continue,
-                result => break result.context("waiting for the sandbox to exit")?,
-            }
-        };
-        if ready == 0 {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+fn check_deadline(name: &str, hooks: bool, elapsed: Duration) -> Result<()> {
+    ensure!(
+        hooks || elapsed < STOP_TIMEOUT,
+        "{name} is still running after {} s: its program may ignore SIGTERM",
+        STOP_TIMEOUT.as_secs()
+    );
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::bail;
 
     #[test]
-    fn stopping_a_stopped_sandbox_succeeds_without_calling_the_service() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let store = Store::new(&temp.path().join("store"))?;
-        drop(store.open("demo", crate::store::Mode::Create)?);
-        assert_eq!(State::of(&store, "demo")?, State::Stopped);
-        stop(&store, "demo", |_| bail!("the service must not be stopped"))
+    fn shutdown_deadline_never_applies_to_hooks() {
+        assert!(check_deadline("demo", false, Duration::ZERO).is_ok());
+        assert!(check_deadline("demo", false, STOP_TIMEOUT).is_err());
+        assert!(check_deadline("demo", true, Duration::MAX).is_ok());
     }
 }

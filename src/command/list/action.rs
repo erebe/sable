@@ -1,6 +1,6 @@
 //! Run the table's actions on a sandbox.
 //!
-//! Starting, deleting and stopping a detached sandbox run `sbl` itself with captured
+//! Starting and deleting run `sbl` itself with captured
 //! output, so they behave exactly like the matching subcommand (detach checks, locks,
 //! post_delete hooks) while hook and systemctl output cannot draw over the table.
 
@@ -21,7 +21,7 @@ use std::{
 pub(super) enum Action {
     /// Start the saved program as a user service, like 'sbl launch -d NAME'.
     Start,
-    /// Stop a detached sandbox like 'sbl stop NAME', or a launch in a terminal with SIGTERM.
+    /// Stop the sandbox's service like 'sbl stop NAME'.
     Stop,
     /// Stop the sandbox, then start its saved program as a user service.
     Restart,
@@ -38,9 +38,10 @@ pub(super) enum Status {
 
 impl Action {
     /// Why the action does not apply to a sandbox in this state, if it does not.
-    /// Deletion always applies: it stops a running sandbox first.
     pub(super) fn refusal(self, name: &str, state: State) -> Option<String> {
         match (self, state) {
+            (_, State::Busy) => Some(format!("{name} is busy without a managed service")),
+            (Self::Start, State::Stopping) => Some(format!("{name} is stopping")),
             (Self::Start, State::Running | State::Detached) => {
                 Some(format!("{name} is already running"))
             }
@@ -61,7 +62,8 @@ impl Action {
             (Self::Delete, State::Stopped) => {
                 Some(format!("Delete {name} and all its saved changes?"))
             }
-            (Self::Delete, State::Running | State::Detached) => Some(format!(
+            (Self::Delete, State::Busy) => None,
+            (Self::Delete, State::Running | State::Detached | State::Stopping) => Some(format!(
                 "Stop {name}, then delete it and all its saved changes?"
             )),
         }
@@ -81,7 +83,7 @@ impl Action {
     pub(super) fn run(self, store: &Store, name: &str) -> Status {
         let result = match self {
             Self::Start => sbl(store, &["launch", "--detach"], name),
-            Self::Stop => stop(store, name),
+            Self::Stop => stop::stop(store, name),
             Self::Restart => restart(store, name),
             Self::Delete => sbl(store, &["remove", "--force"], name),
         };
@@ -100,12 +102,6 @@ impl Action {
     }
 }
 
-/// Stop the sandbox as found now rather than from the table. A detached one is stopped
-/// by 'sbl stop', whose output is captured.
-fn stop(store: &Store, name: &str) -> Result<()> {
-    stop::stop(store, name, |name| sbl(store, &["stop"], name))
-}
-
 /// A detached start needs a program. Check before stopping, so a sandbox without one
 /// keeps running instead of ending up stopped.
 fn restart(store: &Store, name: &str) -> Result<()> {
@@ -114,7 +110,8 @@ fn restart(store: &Store, name: &str) -> Result<()> {
         plan.exec.is_some(),
         "{name} has no saved program to start in the background"
     );
-    stop(store, name)?;
+    stop::stop(store, name)?;
+    ensure!(store.contains(name)?, "{name} was deleted while stopping");
     sbl(store, &["launch", "--detach"], name)
 }
 
@@ -254,14 +251,9 @@ mod tests {
     }
 
     #[test]
-    fn stopping_a_stopped_sandbox_succeeds_at_once() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let store = Store::new(&temp.path().join("store"))?;
-        drop(store.open("demo", crate::store::Mode::Create)?);
-        assert_eq!(
-            Action::Stop.run(&store, "demo"),
-            Status::Info("Stopped demo".into())
-        );
-        Ok(())
+    fn no_action_signals_a_busy_non_service() {
+        for action in [Action::Start, Action::Stop, Action::Restart, Action::Delete] {
+            assert!(action.refusal("demo", State::Busy).is_some());
+        }
     }
 }

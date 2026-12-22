@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::unix::fs::symlink,
     path::PathBuf,
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     time::{Duration, SystemTime},
 };
 use tempfile::{TempDir, tempdir};
@@ -14,22 +14,57 @@ struct Fixture {
     dir: TempDir,
     store: PathBuf,
     host: PathBuf,
+    bin: PathBuf,
 }
 
 impl Fixture {
     fn new() -> Self {
+        let f = Self::with_user_manager();
+        fake_systemd(&f);
+        f
+    }
+
+    fn with_user_manager() -> Self {
         let dir = tempdir().unwrap();
         let store = dir.path().join("store");
         let host = dir.path().join("host");
         fs::create_dir(&host).unwrap();
-        Self { dir, store, host }
+        let bin = dir.path().join("bin");
+        Self {
+            dir,
+            store,
+            host,
+            bin,
+        }
     }
 
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_sbl"));
         cmd.env("SANDBOX_ROOT", &self.store)
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"));
+        if self.bin.is_dir() {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let dirs = std::iter::once(self.bin.clone()).chain(std::env::split_paths(&path));
+            cmd.env("PATH", std::env::join_paths(dirs).unwrap())
+                .env("SBL_TEST_EXE", env!("CARGO_BIN_EXE_sbl"));
+        }
         cmd
+    }
+
+    fn service_states(&self, states: &str) {
+        fs::write(self.bin.join("systemctl.states"), format!("{states}\n")).unwrap();
+    }
+
+    fn service_calls(&self) -> String {
+        fs::read_to_string(self.bin.join("systemctl.calls"))
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+
+    fn recorded_args(&self, tool: &str) -> Option<Vec<String>> {
+        let args = fs::read_to_string(self.bin.join(format!("{tool}.args"))).ok()?;
+        Some(args.split_terminator('\0').map(str::to_owned).collect())
     }
 
     fn ok(&self, args: &[&str]) -> String {
@@ -141,79 +176,77 @@ fn list_and_remove_aliases_are_visible_and_work() {
 }
 
 #[test]
-fn force_removal_stops_a_running_sandbox_first() -> std::io::Result<()> {
+fn stop_and_force_removal_refuse_a_busy_non_service_lock() {
     let f = Fixture::new();
     f.populate();
-    // Stands for a launch in a terminal: it holds the lock and exits on SIGTERM.
-    let mut holder = Command::new("flock")
-        .arg(f.store.join("demo/.lock"))
-        .args(["sh", "-c", "echo ready; exec sleep 60"])
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut ready = String::new();
-    BufReader::new(holder.stdout.take().unwrap()).read_line(&mut ready)?;
-    assert_eq!(ready, "ready\n");
-    assert!(f.err(&["rm", "demo"]).contains("busy"));
-    assert_eq!(f.ok(&["list"]), "demo\n");
-    f.ok(&["rm", "-f", "demo"]);
-    assert_eq!(f.ok(&["list"]), "");
-    assert!(!holder.wait()?.success());
-    // A stopped sandbox is deleted at once.
-    let f = Fixture::new();
-    f.populate();
+    let lock = fs::File::create(f.store.join("demo/.lock")).unwrap();
+    lock.lock().unwrap();
+    for args in [&["stop", "demo"][..], &["rm", "-f", "demo"]] {
+        assert!(f.err(args).contains("busy"));
+        assert_eq!(f.ok(&["list", "--plain"]), "demo\n");
+    }
+    assert_eq!(f.service_calls(), "missing missing");
+    drop(lock);
     f.ok(&["rm", "--force", "demo"]);
-    assert_eq!(f.ok(&["list"]), "");
-    Ok(())
-}
-
-/// Stands for a launch in a terminal: it holds the lock of `demo`, and on SIGTERM
-/// releases it before running `post_stop`, a shell script, like `launch::run`.
-fn spawn_launch_with_post_stop(f: &Fixture, post_stop: &str) -> std::io::Result<Child> {
-    let script = format!(
-        "exec 9>>\"$SANDBOX_ROOT/demo/.lock\"; flock 9; \
-         trap 'flock -u 9; sleep 1; {post_stop}; exit 0' TERM; \
-         echo ready; sleep 60 9>&- & wait"
-    );
-    let mut launch = Command::new("sh")
-        .args(["-c", &script])
-        .env("SANDBOX_ROOT", &f.store)
-        .env("SBL", env!("CARGO_BIN_EXE_sbl"))
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut ready = String::new();
-    BufReader::new(launch.stdout.take().unwrap()).read_line(&mut ready)?;
-    assert_eq!(ready, "ready\n");
-    Ok(launch)
+    assert!(!f.store.join("demo").exists());
 }
 
 #[test]
-fn force_removal_waits_for_the_post_stop_hook() -> std::io::Result<()> {
-    let f = Fixture::new();
-    f.populate();
-    let marker = f.dir.path().join("hook-saw-the-sandbox");
-    let mut launch = spawn_launch_with_post_stop(
-        &f,
-        &format!(
-            "test -d \"$SANDBOX_ROOT/demo/upper\" && touch '{}'",
-            marker.display()
+fn force_removal_waits_for_stopping_and_hooks_even_with_a_free_lock() {
+    // The second lookup rechecks the invocation before any stop request.
+    for (states, expected) in [
+        (
+            "active active stopping hooks hooks gone missing",
+            "active active stop stopping hooks hooks gone missing",
         ),
-    )?;
-    f.ok(&["rm", "-f", "demo"]);
-    // The launch had exited, so its hook ran on the whole sandbox before removal.
-    assert!(launch.try_wait()?.is_some_and(|status| status.success()));
-    assert!(marker.exists());
-    assert_eq!(f.ok(&["list"]), "");
+        (
+            "stopping stopping hooks gone missing",
+            "stopping stopping hooks gone missing",
+        ),
+        ("hooks hooks gone missing", "hooks hooks gone missing"),
+    ] {
+        let f = Fixture::new();
+        f.populate();
+        f.service_states(states);
+        f.ok(&["rm", "-f", "demo"]);
+        assert_eq!(f.service_calls(), expected);
+        assert!(!f.store.join("demo").exists());
+    }
+}
 
-    // A hook that deletes the sandbox itself leaves nothing to remove.
+#[test]
+fn force_removal_accepts_deletion_by_a_hook_but_not_an_initially_missing_sandbox() {
     let f = Fixture::new();
     f.populate();
-    let mut launch = spawn_launch_with_post_stop(&f, "\"$SBL\" rm demo")?;
+    f.service_states("active active hooks delete");
     f.ok(&["rm", "-f", "demo"]);
-    assert!(launch.try_wait()?.is_some_and(|status| status.success()));
-    assert_eq!(f.ok(&["list"]), "");
-    // Without anything to stop, a missing sandbox is still an error.
+    assert_eq!(f.service_calls(), "active active stop hooks delete");
+    assert!(!f.store.join("demo").exists());
     f.err(&["rm", "-f", "demo"]);
-    Ok(())
+}
+
+#[test]
+fn force_removal_preserves_the_sandbox_on_replacement_or_control_failure() {
+    for (states, expected) in [
+        ("active replacement", "active replacement"),
+        (
+            "active active gone replacement",
+            "active active stop gone replacement",
+        ),
+        (
+            "active active replacement",
+            "active active stop replacement",
+        ),
+        ("active active error", "active active stop error"),
+        ("foreign", "foreign"),
+    ] {
+        let f = Fixture::new();
+        f.populate();
+        f.service_states(states);
+        f.err(&["rm", "-f", "demo"]);
+        assert_eq!(f.service_calls(), expected);
+        assert!(f.store.join("demo/upper").is_dir());
+    }
 }
 
 #[test]
@@ -502,7 +535,7 @@ fn replaces_links_without_changing_their_targets() {
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn named_run_preserves_arguments_and_exit_status() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let output = f
         .command()
         .args([
@@ -528,7 +561,7 @@ fn named_run_preserves_arguments_and_exit_status() {
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn named_sandbox_holds_lock_until_the_command_exits() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let mut child = f
         .command()
         .args(["launch", "demo", "sh", "-c", "echo ready; read line"])
@@ -624,7 +657,7 @@ fn remove_reports_a_failing_hook_command_and_runs_the_next_ones() {
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn launch_and_stop_hooks_run_on_the_host_around_the_program() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let log = f.dir.path().join("hooks.log");
     let profile = f.dir.path().join("hooks.yaml");
     // Hooks run outside the sandbox, where the log is a host path. The stop hook
@@ -670,7 +703,7 @@ hooks:
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn stop_signal_reaches_the_program_and_sbl_waits_for_its_cleanup() {
     use rustix::process::{Pid, Signal, kill_process};
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let mut child = f
         .command()
         .args([
@@ -700,7 +733,7 @@ fn stop_signal_reaches_the_program_and_sbl_waits_for_its_cleanup() {
 #[test]
 #[ignore = "requires the checkout to be on an overlay-compatible filesystem outside /tmp"]
 fn named_sandbox_round_trip() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let host = dir.path();
     fs::write(host.join("delete"), "old").unwrap();
@@ -750,7 +783,7 @@ fn named_sandbox_round_trip() {
 #[test]
 #[ignore = "requires an overlay-compatible filesystem outside /tmp"]
 fn auto_mount_policy_persists_and_leaves_extra_mounts_alone() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let profile = f.dir.path().join("auto.yaml");
     let file = dir.path().join("note");
@@ -802,7 +835,7 @@ layout:
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn auto_root_maps_host_paths_to_sandbox_root_and_survives_reopen() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let project = f.host.join("project");
     fs::create_dir(&project).unwrap();
     fs::write(f.host.join("marker"), "from root").unwrap();
@@ -902,7 +935,7 @@ fn containers_without_network_are_rejected_before_creating_a_sandbox() {
 #[test]
 #[ignore = "requires Bubblewrap, OverlayFS, Podman, newuidmap and subordinate IDs"]
 fn the_podman_service_maps_subordinate_ids_and_stops_with_the_sandbox() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let profile = f.dir.path().join("containers.yaml");
     fs::write(&profile, "match_name: '.*'\ncontainers: true\n").unwrap();
     let check = r#"
@@ -937,7 +970,7 @@ fn the_podman_service_maps_subordinate_ids_and_stops_with_the_sandbox() {
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn subid_files_appear_empty_and_read_only_without_changing_the_overlay() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let etc = f.host.join("etc");
     fs::create_dir(&etc).unwrap();
     for file in ["subuid", "subgid"] {
@@ -992,7 +1025,7 @@ layout:
 #[test]
 #[ignore = "requires an overlay-compatible filesystem outside /tmp"]
 fn automatic_bind_rejects_copying_a_file_onto_itself() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let file = dir.path().join("note");
     fs::write(&file, "original").unwrap();
@@ -1021,7 +1054,7 @@ layout:
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn session_mounts_do_not_restore_the_sandbox_store() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     for _ in 0..2 {
         success(
             f.command()
@@ -1045,7 +1078,7 @@ fn session_mounts_do_not_restore_the_sandbox_store() {
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn hide_excludes_paths_from_discovery_and_survives_reopen() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let file = f.dir.path().join("hide.yaml");
     fs::write(
         &file,
@@ -1074,7 +1107,7 @@ layout:
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn profile_environment_is_restored_without_saving_inherited_values() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let file = f.dir.path().join("env.yaml");
     fs::write(
         &file,
@@ -1138,7 +1171,7 @@ env:
 fn isolation_defaults_to_false_and_survives_reopen() {
     use std::os::unix::net::UnixListener;
 
-    let fixture = Fixture::new();
+    let fixture = Fixture::with_user_manager();
     let runtime = tempfile::tempdir_in("/tmp").unwrap();
     let _bus = UnixListener::bind(runtime.path().join("bus")).unwrap();
     let host_net = fs::read_link("/proc/self/ns/net").unwrap();
@@ -1197,7 +1230,7 @@ fn isolation_defaults_to_false_and_survives_reopen() {
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn exposed_layout_describes_the_mounts_read_only_and_survives_reopen() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::with_user_manager();
     let profiles = fixture.dir.path().join("config/sable/profile.d");
     fs::create_dir_all(&profiles).unwrap();
     let profile = profiles.join("dev.yaml");
@@ -1254,7 +1287,7 @@ fn exposed_layout_describes_the_mounts_read_only_and_survives_reopen() {
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn new_sandbox_without_program_starts_the_shell() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let profiles = f.dir.path().join("config/sable/profile.d");
     fs::create_dir_all(&profiles).unwrap();
     fs::write(
@@ -1288,7 +1321,7 @@ fn new_sandbox_without_program_starts_the_shell() {
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn profile_exec_and_ch_dir_apply_without_a_program_and_survive_reopen() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let file = f.dir.path().join("exec.yaml");
     fs::write(
         &file,
@@ -1317,7 +1350,7 @@ layout:
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn reopening_without_a_program_runs_the_one_given_at_creation() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let profiles = f.dir.path().join("config/sable/profile.d");
     fs::create_dir_all(&profiles).unwrap();
     fs::write(
@@ -1341,7 +1374,7 @@ fn reopening_without_a_program_runs_the_one_given_at_creation() {
 fn merged_runtime_layout_preserves_desktop_access_and_hides_bus_on_request() {
     use std::os::unix::net::UnixListener;
 
-    let fixture = Fixture::new();
+    let fixture = Fixture::with_user_manager();
     let runtime = tempfile::tempdir_in("/tmp").unwrap();
     let _bus = UnixListener::bind(runtime.path().join("bus")).unwrap();
     let _wayland = UnixListener::bind(runtime.path().join("wayland-0")).unwrap();
@@ -1433,7 +1466,7 @@ fn damaged_or_missing_config_does_not_silently_expose_default_mounts() {
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn reopening_rechecks_saved_bind_sources() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     fs::write(f.host.join("note"), "from host").unwrap();
     let profile = f.dir.path().join("bind.yaml");
     fs::write(
@@ -1455,7 +1488,7 @@ fn reopening_rechecks_saved_bind_sources() {
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn reopening_rechecks_file_copy_destinations() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let profile = f.dir.path().join("copy.yaml");
     let source = f.dir.path().join("source");
     fs::write(&source, "original").unwrap();
@@ -1485,7 +1518,7 @@ layout:
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn first_matching_profile_wins_only_on_creation() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let dir = f.dir.path().join("config/sable/profile.d");
     fs::create_dir_all(dir.join("00-directory.yaml")).unwrap();
     fs::write(dir.join("00-not-a-profile.txt"), "invalid").unwrap();
@@ -1685,6 +1718,7 @@ fn rejects_invalid_profiles_before_creating_a_sandbox() {
     }
     f.err(&["-p", path.to_str().unwrap(), "rm", "demo"]);
     f.err(&["list", "--profile", path.to_str().unwrap()]);
+    assert_eq!(f.recorded_args("systemctl"), None);
 }
 
 #[test]
@@ -1748,7 +1782,7 @@ layout:
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn profile_applies_explicit_mounts_in_order() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let home = dir.path();
     for name in ["toto", ".config", "hidden", "docs"] {
@@ -1875,7 +1909,7 @@ layout:
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn home_paths_are_expanded_once_when_creating_the_sandbox() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let file = f.dir.path().join("home.yaml");
     fs::write(f.host.join("one"), "first").unwrap();
     fs::write(f.host.join("two"), "second").unwrap();
@@ -1922,7 +1956,7 @@ layout:
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn xdg_program_list_shares_only_existing_directories_in_profile_order() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     let home = &f.host;
     for dir in [
         ".config/fish",
@@ -2003,34 +2037,66 @@ layout:
     f.ok(&["rm", "demo"]);
 }
 
-/// Install stand-ins for the systemd tools. Each records its arguments, one per line,
-/// in `<tool>.args` next to itself and exits with `exit_code`.
-fn fake_systemd(f: &Fixture, exit_code: i32) -> PathBuf {
+/// Each show consumes one scripted state, so a test can drive shutdown without sleeps.
+fn fake_systemd(f: &Fixture) {
     use std::os::unix::fs::PermissionsExt;
-    let bin = f.dir.path().join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    for tool in ["systemd-run", "systemctl", "journalctl"] {
-        let path = bin.join(tool);
-        let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nexit {exit_code}\n");
+    let systemctl = r#"
+case "$*" in
+    '--user --no-block stop sbl-demo.service')
+        printf 'stop ' >> "$0.calls"
+        exit "${SBL_TEST_STOP_EXIT:-0}" ;;
+    '--user show --all --property='*' sbl-demo.service') ;;
+    *) echo "unexpected systemctl arguments: $*" >&2; exit 1 ;;
+esac
+state=missing
+if test -f "$0.states"; then
+    read -r state rest < "$0.states"
+    printf '%s\n' "$rest" > "$0.states"
+fi
+printf '%s ' "$state" >> "$0.calls"
+active=active
+status=
+mode=foreground
+pid=0
+tag=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+invocation=11111111111111111111111111111111
+case "$state" in
+    error) exit 4 ;;
+    missing|gone|delete)
+        if test "$state" = gone; then test -d "$SANDBOX_ROOT/demo/upper"; fi
+        if test "$state" = delete; then "$SBL_TEST_EXE" rm demo; fi
+        echo LoadState=not-found
+        exit 4 ;;
+    active|foreign) ;;
+    worker) pid=$PPID ;;
+    caller) read -r tag < "$0.tag" ;;
+    detached) mode=detached ;;
+    stopping) active=deactivating ;;
+    hooks) status='Sable: hooks' ;;
+    replacement) invocation=22222222222222222222222222222222 ;;
+    *) echo "unexpected service state: $state" >&2; exit 1 ;;
+esac
+store=$(stat -c '%d:%i' "$SANDBOX_ROOT")
+if test "$state" = foreign; then store=0:0; fi
+printf '%s\n' LoadState=loaded "ActiveState=$active" "MainPID=$pid" \
+    "InvocationID=$invocation" "StatusText=$status" \
+    "Description=Sable $store $mode $tag"
+"#;
+    fs::create_dir(&f.bin).unwrap();
+    for (tool, body) in [
+        ("systemctl", systemctl),
+        ("systemd-run", r#"exit "${SBL_TEST_RUN_EXIT:-0}""#),
+        ("journalctl", "exit 0"),
+        (
+            "bwrap",
+            "test -z \"${NOTIFY_SOCKET-}${INVOCATION_ID-}\"; exit 97",
+        ),
+    ] {
+        let path = f.bin.join(tool);
+        let script = format!("#!/bin/sh\nset -eu\nprintf '%s\\0' \"$@\" >> \"$0.args\"\n{body}\n");
         fs::write(&path, script).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    bin
-}
-
-fn with_tools(f: &Fixture, bin: &std::path::Path) -> Command {
-    let path = std::env::join_paths(std::iter::once(bin.to_owned()).chain(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    )))
-    .unwrap();
-    let mut cmd = f.command();
-    cmd.env("PATH", path);
-    cmd
-}
-
-fn recorded_args(bin: &std::path::Path, tool: &str) -> Option<Vec<String>> {
-    let args = fs::read_to_string(bin.join(format!("{tool}.args"))).ok()?;
-    Some(args.lines().map(str::to_owned).collect())
 }
 
 /// A sandbox that reopens without discovery, so no Bubblewrap or OverlayFS is needed.
@@ -2307,7 +2373,7 @@ fn layout_add_refuses_a_mount_an_automatic_overlay_shares_layers_with() {
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn layout_changes_apply_from_the_next_launch() {
-    let f = Fixture::new();
+    let f = Fixture::with_user_manager();
     fs::write(f.host.join("note"), "from host").unwrap();
     let profile = f.dir.path().join("default.yaml");
     fs::write(&profile, "match_name: '.*'").unwrap();
@@ -2354,28 +2420,22 @@ fn layout_changes_apply_from_the_next_launch() {
     f.ok(&["rm", "demo"]);
 }
 
-#[test]
-fn detach_hands_the_saved_sandbox_to_a_user_service() {
-    let f = Fixture::new();
-    populate_saved(&f, None);
-    let bin = fake_systemd(&f, 0);
-    let output = with_tools(&f, &bin)
-        .env("SBL_TEST_SECRET", "hunter2")
-        .args(["-d", "demo", "printf", "%s", "a b"])
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert_eq!(success(output), "");
-    assert!(stderr.contains("Started sbl-demo.service"), "{stderr}");
-
-    let args = recorded_args(&bin, "systemd-run").unwrap();
+fn assert_worker_args(f: &Fixture, mode: &str, program: &[&str]) {
+    use std::os::unix::fs::MetadataExt;
+    let args = f.recorded_args("systemd-run").unwrap();
     let separator = args.iter().position(|arg| arg == "--").unwrap();
-    let (options, program) = args.split_at(separator);
+    let (options, worker) = args.split_at(separator);
     for expected in [
         "--user",
+        "--quiet",
+        "--collect",
         "--same-dir",
+        "--service-type=exec",
+        "--expand-environment=no",
+        "--property=KillMode=mixed",
+        "--property=NotifyAccess=main",
+        "--property=TimeoutStopSec=infinity",
         "--unit=sbl-demo.service",
-        "--setenv=SBL_TEST_SECRET",
         "--setenv=XDG_CONFIG_HOME",
     ] {
         assert!(
@@ -2383,21 +2443,200 @@ fn detach_hands_the_saved_sandbox_to_a_user_service() {
             "{expected}: {options:?}"
         );
     }
-    // Values reach systemd-run through its environment, never its command line.
-    assert!(!args.iter().any(|arg| arg.contains("hunter2")), "{args:?}");
-    let exe = fs::canonicalize(env!("CARGO_BIN_EXE_sbl")).unwrap();
-    assert_eq!(
-        program[..3],
-        ["--", exe.to_str().unwrap(), "--sandbox-root"]
+    for flag in ["--wait", "--pty", "--pipe"] {
+        assert_eq!(
+            options.iter().any(|arg| arg == flag),
+            mode == "foreground",
+            "{flag}: {options:?}"
+        );
+    }
+    let store = f.store.metadata().unwrap();
+    let prefix = format!(
+        "--description=Sable {}:{} {mode} ",
+        store.dev(),
+        store.ino()
     );
+    let tag = options
+        .iter()
+        .find_map(|arg| arg.strip_prefix(&prefix))
+        .unwrap();
+    assert_eq!(tag.len(), 32);
+    assert!(tag.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    let exe = fs::canonicalize(env!("CARGO_BIN_EXE_sbl")).unwrap();
+    assert_eq!(worker[..3], ["--", exe.to_str().unwrap(), "--sandbox-root"]);
     assert_eq!(
-        fs::canonicalize(&program[3]).unwrap(),
+        fs::canonicalize(&worker[3]).unwrap(),
         fs::canonicalize(&f.store).unwrap()
     );
-    assert_eq!(
-        program[4..],
-        ["launch", "demo", "--", "printf", "%s", "a b"]
+    assert_eq!(worker[4..6], ["__worker", "demo"]);
+    assert_eq!(&worker[6..], program);
+    assert_eq!(f.recorded_args("bwrap"), None);
+}
+
+#[test]
+fn foreground_preserves_arguments_and_the_worker_exit_status() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new();
+    populate_saved(&f, None);
+    let output = f
+        .command()
+        .env("SBL_TEST_RUN_EXIT", "42")
+        .args(["demo", "printf", "$HOME", "a b", "--flag", "line\nbreak"])
+        .arg(std::ffi::OsStr::from_bytes(b"\xff"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(42));
+    assert_eq!(f.service_calls(), "missing");
+    assert_worker_args(
+        &f,
+        "foreground",
+        &[
+            "--",
+            "printf",
+            "$HOME",
+            "a b",
+            "--flag",
+            "line\nbreak",
+            "@sbl-bytes:ff",
+        ],
     );
+}
+
+#[test]
+fn foreground_allows_a_bare_shell() {
+    let f = Fixture::new();
+    populate_saved(&f, None);
+    f.ok(&["launch", "demo"]);
+    assert_worker_args(&f, "foreground", &[]);
+}
+
+#[test]
+fn worker_refuses_to_run_outside_the_service_main_process() {
+    let f = Fixture::new();
+    populate_saved(&f, None);
+    f.service_states("active");
+    let output = f
+        .command()
+        .env("INVOCATION_ID", "11111111111111111111111111111111")
+        .args(["__worker", "demo", "--", "true"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(f.service_calls(), "active");
+    assert_eq!(f.recorded_args("systemd-run"), None);
+    assert_eq!(f.recorded_args("bwrap"), None);
+}
+
+#[test]
+fn worker_reopens_only_and_notifies_before_running_hooks() -> std::io::Result<()> {
+    use std::os::unix::net::UnixDatagram;
+    let f = Fixture::new();
+    populate_saved(&f, None);
+    let socket = f.dir.path().join("notify");
+    let notifications = UnixDatagram::bind(&socket)?;
+    notifications.set_read_timeout(Some(Duration::from_secs(2)))?;
+    f.service_states("worker worker");
+    let worker = || {
+        f.command()
+            .env("INVOCATION_ID", "11111111111111111111111111111111")
+            .env("NOTIFY_SOCKET", &socket)
+            .args(["__worker", "demo", "--", "printf", "$HOME", "a b"])
+            .output()
+    };
+    let output = worker()?;
+    assert_eq!(output.status.code(), Some(97), "{output:?}");
+    let mut message = [0; 64];
+    let n = notifications.recv(&mut message)?;
+    assert_eq!(&message[..n], b"STATUS=Sable: hooks");
+    let argv = f.recorded_args("bwrap").unwrap();
+    assert_eq!(argv[argv.len() - 4..], ["--", "printf", "$HOME", "a b"]);
+    f.ok(&["rm", "demo"]);
+    assert!(!worker()?.status.success());
+    assert!(!f.store.join("demo").exists());
+    assert_eq!(f.recorded_args("systemd-run"), None);
+    Ok(())
+}
+
+#[test]
+fn foreground_hangup_only_stops_the_callers_launch() -> std::io::Result<()> {
+    use rustix::process::{Pid, Signal, kill_process};
+    for (states, expected) in [
+        (
+            "missing missing caller caller gone",
+            "missing missing caller caller stop gone",
+        ),
+        ("missing active", "missing active"),
+    ] {
+        let f = Fixture::new();
+        populate_saved(&f, None);
+        f.service_states(states);
+        // Signal the client after spawn, before the unit is necessarily visible.
+        fs::write(
+            f.bin.join("systemd-run"),
+            r#"#!/bin/sh
+for arg do
+    case $arg in --description=*) echo "${arg##* }" > "${0%/*}/systemctl.tag";; esac
+done
+echo ready
+read -r line
+exit 3
+"#,
+        )?;
+        let mut client = f
+            .command()
+            .args(["demo", "true"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut ready = String::new();
+        BufReader::new(client.stdout.take().unwrap()).read_line(&mut ready)?;
+        assert_eq!(ready, "ready\n");
+        kill_process(Pid::from_raw(client.id() as i32).unwrap(), Signal::HUP)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while f.service_calls() != expected && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(client.stdin.take());
+        assert_eq!(client.wait()?.code(), Some(3));
+        assert_eq!(f.service_calls(), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn launch_requires_a_user_manager_in_both_modes() {
+    for args in [&["demo", "true"][..], &["-d", "demo", "true"]] {
+        let f = Fixture::new();
+        populate_saved(&f, None);
+        f.service_states("error");
+        assert!(!f.err(args).is_empty());
+        assert_eq!(f.service_calls(), "error");
+        assert_eq!(f.recorded_args("systemd-run"), None);
+        assert_eq!(f.recorded_args("bwrap"), None);
+    }
+}
+
+#[test]
+fn detach_hands_the_saved_sandbox_to_a_user_service() {
+    let f = Fixture::new();
+    populate_saved(&f, None);
+    let output = f
+        .command()
+        .env("SBL_TEST_SECRET", "hunter2")
+        .env("NOTIFY_SOCKET", "/not-for-the-sandbox")
+        .args(["-d", "demo", "printf", "%s", "a b"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(success(output), "");
+    assert!(stderr.contains("sbl-demo.service"), "{stderr}");
+    assert_worker_args(&f, "detached", &["--", "printf", "%s", "a b"]);
+    let args = f.recorded_args("systemd-run").unwrap();
+    // Values reach systemd-run through its environment, never its command line.
+    assert!(args.iter().any(|arg| arg == "--setenv=SBL_TEST_SECRET"));
+    assert!(!args.iter().any(|arg| arg.contains("hunter2")), "{args:?}");
+    assert!(!args.iter().any(|arg| arg.contains("NOTIFY_SOCKET")));
     // The parent released the lock for the service.
     f.ok(&["rm", "demo"]);
 }
@@ -2406,76 +2645,45 @@ fn detach_hands_the_saved_sandbox_to_a_user_service() {
 fn detach_uses_the_saved_program_and_refuses_a_bare_shell() {
     let f = Fixture::new();
     populate_saved(&f, None);
-    let bin = fake_systemd(&f, 0);
-    let err = with_tools(&f, &bin)
-        .args(["launch", "-d", "demo"])
-        .output()
-        .unwrap();
-    assert!(!err.status.success());
-    assert!(String::from_utf8_lossy(&err.stderr).contains("--detach needs a program"));
-    assert_eq!(recorded_args(&bin, "systemd-run"), None);
+    f.err(&["launch", "-d", "demo"]);
+    assert_eq!(f.recorded_args("systemd-run"), None);
 
-    populate_saved_exec(&f);
-    success(
-        with_tools(&f, &bin)
-            .args(["launch", "-d", "demo"])
-            .output()
-            .unwrap(),
-    );
-    let args = recorded_args(&bin, "systemd-run").unwrap();
-    assert_eq!(args[args.len() - 2..], ["launch", "demo"]);
-}
-
-fn populate_saved_exec(f: &Fixture) {
-    let path = f.store.join("demo/config.yaml");
-    let mut config = fs::read_to_string(&path).unwrap();
-    config.push_str("exec: [my-server, --port, '8080']\n");
-    fs::write(path, config).unwrap();
+    let f = Fixture::new();
+    populate_saved(&f, Some("my-server, --port, '8080'"));
+    f.ok(&["launch", "-d", "demo"]);
+    assert_worker_args(&f, "detached", &[]);
 }
 
 #[test]
 fn detach_reports_busy_sandboxes_and_service_failures() {
     let f = Fixture::new();
     populate_saved(&f, None);
-    let bin = fake_systemd(&f, 1);
-    let output = with_tools(&f, &bin)
+    let output = f
+        .command()
+        .env("SBL_TEST_RUN_EXIT", "1")
         .args(["-d", "demo", "true"])
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("systemd-run failed"));
+    assert_worker_args(&f, "detached", &["--", "true"]);
+    assert_eq!(f.service_calls(), "missing");
 
     let lock = fs::File::open(f.store.join("demo/.lock")).unwrap();
     lock.try_lock().unwrap();
-    let output = with_tools(&f, &bin)
-        .args(["-d", "demo", "true"])
-        .output()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&output.stderr).contains("busy"));
+    assert!(f.err(&["-d", "demo", "true"]).contains("busy"));
 }
 
 #[test]
 fn stop_and_logs_drive_the_sandbox_unit() {
     let f = Fixture::new();
-    let bin = fake_systemd(&f, 0);
-    success(
-        with_tools(&f, &bin)
-            .args(["stop", "demo"])
-            .output()
-            .unwrap(),
-    );
+    f.populate();
+    f.service_states("detached detached gone");
+    f.ok(&["stop", "demo"]);
+    assert_eq!(f.service_calls(), "detached detached stop gone");
+    assert!(f.store.join("demo/upper").is_dir());
+    f.ok(&["logs", "demo", "-f", "-n", "20"]);
     assert_eq!(
-        recorded_args(&bin, "systemctl").unwrap(),
-        ["--user", "stop", "sbl-demo.service"]
-    );
-    success(
-        with_tools(&f, &bin)
-            .args(["logs", "demo", "-f", "-n", "20"])
-            .output()
-            .unwrap(),
-    );
-    assert_eq!(
-        recorded_args(&bin, "journalctl").unwrap(),
+        f.recorded_args("journalctl").unwrap(),
         [
             "--user",
             "--unit=sbl-demo.service",
@@ -2488,13 +2696,18 @@ fn stop_and_logs_drive_the_sandbox_unit() {
         f.err(&["logs", name]);
     }
 
-    let bin = fake_systemd(&f, 5);
-    let output = with_tools(&f, &bin)
+    f.service_states("active active");
+    let output = f
+        .command()
+        .env("SBL_TEST_STOP_EXIT", "5")
         .args(["stop", "demo"])
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("systemctl failed"));
+    assert_eq!(
+        f.service_calls(),
+        "detached detached stop gone active active stop"
+    );
 }
 
 #[test]

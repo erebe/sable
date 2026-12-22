@@ -149,7 +149,7 @@ fn draw(frame: &mut Frame, root: &Path, screen: &Screen, table: &mut TableState)
         let running = screen
             .sandboxes
             .iter()
-            .filter(|entry| entry.state != State::Stopped)
+            .filter(|entry| matches!(entry.state, State::Running | State::Detached))
             .count();
         block = block.title_bottom(
             Line::from(format!(
@@ -207,6 +207,8 @@ fn state_cell(state: State) -> Line<'static> {
         State::Stopped => ("○ ", Style::new().dark_gray()),
         State::Running => ("● ", Style::new().green()),
         State::Detached => ("● ", Style::new().cyan()),
+        State::Stopping => ("◐ ", Style::new().yellow()),
+        State::Busy => ("● ", Style::new().red()),
     };
     Line::from(vec![Span::raw(symbol), Span::raw(state.label())]).style(style)
 }

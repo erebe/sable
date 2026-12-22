@@ -69,17 +69,21 @@ impl Cli {
 pub enum Command {
     /// Run a program in a sandbox (default)
     ///
+    /// Requires a systemd user session (254 or later). By default Sable waits for the
+    /// program and requests a stop on terminal close. Use -d to run in the background.
     /// Reopening requires valid saved exec and hook commands, even with a program override.
     #[command(after_help = "Example: sbl launch demo -p development")]
     Launch(Launch),
+    /// Reopen a prepared sandbox inside its own systemd service.
+    #[command(name = "__worker", hide = true)]
+    Worker(Launch),
     /// List named sandboxes, and start, stop, restart or delete them in a table
     ///
-    /// The table shows each sandbox as stopped, running (its lock is held, by a launch,
-    /// merge or removal) or detached (started with 'launch -d').
+    /// The table shows foreground launches as running, background launches as detached,
+    /// and shutdown or hooks as stopping. A lock without a managed service is busy.
     /// Press s to start the selected sandbox's saved program with 'launch -d', x to stop it,
     /// r to restart it detached and d to delete it, stopping it first if it runs. Stop,
-    /// restart and delete ask first: press y to confirm. A sandbox running in a terminal
-    /// is stopped by sending SIGTERM to the process holding its lock.
+    /// restart and delete ask first: press y to confirm. Busy processes are never signalled.
     /// Press l to open the sandbox's layout view; quitting it returns to the list.
     /// Use the arrows or jk to move and q to quit. Pipes get one name per line.
     #[command(visible_alias = "ls")]
@@ -117,18 +121,20 @@ pub enum Command {
     Remove {
         #[arg(value_parser = name)]
         name: String,
-        /// Stop the sandbox first if it runs: a detached one as 'sbl stop' does, and one
-        /// held by a launch in a terminal, a merge or a removal with SIGTERM. Waits up to
-        /// 15 s for it to stop; a sandbox that does not stop is not deleted.
+        /// Stop the sandbox first if running. Wait up to 15 s for program shutdown and
+        /// without a deadline for hooks. Never interrupt a merge or removal.
         #[arg(short, long)]
         force: bool,
     },
-    /// Stop a sandbox started with 'launch -d'
+    /// Stop a foreground or detached sandbox through its systemd user service
+    ///
+    /// Wait up to 15 s for program shutdown, then wait for hooks without a deadline.
+    /// A timeout does not kill a program that ignores SIGTERM.
     Stop {
         #[arg(value_parser = name)]
         name: String,
     },
-    /// Show the output of a sandbox started with 'launch -d'
+    /// Read the unit's journal by sandbox name (foreground output stays on the terminal)
     Logs {
         #[arg(value_parser = name)]
         name: String,
@@ -258,7 +264,7 @@ pub struct Launch {
     /// Select a profile by name or YAML path instead of matching the new sandbox name
     #[arg(short, long, value_name = "NAME_OR_FILE")]
     pub profile: Option<PathBuf>,
-    /// Run as a systemd user service and return once it starts (see 'stop' and 'logs')
+    /// Run in the background after the terminal closes (see 'stop' and 'logs')
     #[arg(short, long)]
     pub detach: bool,
     #[arg(skip = env::var_os("SHELL").filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into()))]
