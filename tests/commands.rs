@@ -141,6 +141,16 @@ fn list_and_remove_aliases_are_visible_and_work() {
 }
 
 #[test]
+fn piped_and_plain_lists_print_one_name_per_line() {
+    let f = Fixture::new();
+    assert_eq!(f.ok(&["list", "--plain"]), "");
+    f.populate();
+    for args in [&["list"][..], &["list", "--plain"], &["ls", "--plain"]] {
+        assert_eq!(f.ok(args), "demo\n", "{args:?}");
+    }
+}
+
+#[test]
 fn management_commands_require_subcommand_syntax() {
     let f = Fixture::new();
     f.populate();

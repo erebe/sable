@@ -1,9 +1,9 @@
 # bash completion for sbl, installed by 'sbl completion bash'.
-# Sandbox names come from 'sbl list' and profile names from profile.d, read on each Tab.
+# Sandbox names come from 'sbl list --plain' and profile names from profile.d, read on each Tab.
 
 # Print the sandboxes of the store selected on the command line, if any.
 _sbl_sandboxes() {
-    command "${COMP_WORDS[0]/#\~/$HOME}" "${_sbl_root[@]}" list 2>/dev/null
+    command "${COMP_WORDS[0]/#\~/$HOME}" "${_sbl_root[@]}" list --plain 2>/dev/null
 }
 
 _sbl_profiles() {
@@ -120,7 +120,7 @@ _sbl() {
         case $cmd in
             '') opts+=' -p --profile -d --detach -V --version' ;;
             launch) opts+=' -p --profile -d --detach' ;;
-            layout-view) opts+=' --plain' ;;
+            list | ls | layout-view) opts+=' --plain' ;;
             diff) opts+=' -f --filter' ;;
             merge) opts+=' -f --filter -F --force -y --yes --unsafe-ignore-lock' ;;
             logs) opts+=' -f --follow -n --lines' ;;

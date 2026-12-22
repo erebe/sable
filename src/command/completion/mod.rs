@@ -1,6 +1,6 @@
 //! Install shell completion scripts in the user's completion directories.
 //!
-//! The scripts are static. They ask `sbl list` for sandbox names and read
+//! The scripts are static. They ask `sbl list --plain` for sandbox names and read
 //! `profile.d` for profile names each time the user presses Tab, so new
 //! sandboxes and profiles complete without reinstalling.
 

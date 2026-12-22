@@ -1,5 +1,5 @@
 # fish completion for sbl, installed by 'sbl completion fish'.
-# Sandbox names come from 'sbl list' and profile names from profile.d, read on each Tab.
+# Sandbox names come from 'sbl list --plain' and profile names from profile.d, read on each Tab.
 
 # Print three lines describing the words before the cursor: the subcommand
 # ('-' before one, 'launch' for 'sbl NAME', 'layout-view' for 'sbl layout view'),
@@ -104,7 +104,7 @@ function __sbl_sandboxes
     end
     set -l sbl (string replace -r -- '^~' $HOME $tokens[1])
     set root (string replace -r -- '^~' $HOME $root)
-    command $sbl $root list 2>/dev/null
+    command $sbl $root list --plain 2>/dev/null
 end
 
 function __sbl_profiles
@@ -135,6 +135,9 @@ complete -c sbl -n '__sbl_at 0 -' -a completion -d 'Install shell completion'
 complete -c sbl -n '__sbl_at 0 -' -a help -d 'Print help for a subcommand'
 complete -c sbl -n '__sbl_at 0 - launch layout-view layout-add layout-remove diff merge remove rm delete stop logs' -a '(__sbl_sandboxes)' -d Sandbox
 complete -c sbl -n '__sbl_at 0 help' -a 'launch list layout diff merge remove stop logs completion'
+
+# list
+complete -c sbl -n '__sbl_cmd list ls' -l plain -d 'Print names instead of opening the table'
 
 # layout
 complete -c sbl -n '__sbl_at 0 layout' -a view -d 'Browse and edit saved mounts'

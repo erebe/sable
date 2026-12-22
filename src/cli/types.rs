@@ -74,7 +74,11 @@ pub enum Command {
     Launch(Launch),
     /// List named sandboxes
     #[command(visible_alias = "ls")]
-    List,
+    List {
+        /// Print one sandbox name per line
+        #[arg(long)]
+        plain: bool,
+    },
     /// Browse saved mounts or change explicit mounts in an existing sandbox
     ///
     /// Edits are allowed while the sandbox runs and apply on the next launch.
