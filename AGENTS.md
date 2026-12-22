@@ -23,6 +23,7 @@ cargo test
   - `launch_plan.rs`: turns a profile into a `LaunchPlan`, or reloads it on reopen.
   - `config.rs`: owns the on-disk `config.yaml` format, kept separate from profile types.
   - `mount_sequence.rs`: probes the host session and assembles the plan and session into ordered Bubblewrap steps, without touching the host. Mount-order rules and their unit tests live here.
+  - `layout_file.rs`: renders the assembled steps as the read-only `$SANDBOX_LAYOUT` file that `expose_layout` adds inside the sandbox.
   - `run.rs`: applies the steps to the `bwrap` command, runs it and fires the launch hooks.
 - `src/command/layout/`: `sbl layout` lists all saved mounts and changes only explicit entries in `config.yaml`.
   - `mod.rs`: dispatches each subcommand to `view.rs`, `add.rs` or `remove.rs`.

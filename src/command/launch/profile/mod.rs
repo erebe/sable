@@ -42,6 +42,9 @@ pub struct Profile {
     pub no_net: bool,
     #[serde(default)]
     pub no_dbus: bool,
+    /// Describe the mounts in `$SANDBOX_LAYOUT` for the program inside.
+    #[serde(default)]
+    pub expose_layout: bool,
     #[serde(default)]
     pub env: EnvVariables,
     /// Sandbox directory to start in instead of the translated host working directory.
@@ -63,6 +66,7 @@ impl Default for Profile {
             _match_name: Regex::new(".*").expect("valid catch-all regex"),
             no_net: false,
             no_dbus: false,
+            expose_layout: false,
             env: EnvVariables::default(),
             ch_dir: None,
             exec: None,
@@ -172,6 +176,7 @@ mod tests {
             &file,
             r#"
 match_name: '^test$'
+expose_layout: true
 ch_dir: ~/work
 exec: [bash, -l]
 layout:
@@ -195,6 +200,7 @@ layout:
         args.dirs.home = Some(home.path().to_owned());
         let (selected, profile) = resolve(&args)?.unwrap();
         assert_eq!(selected, file);
+        assert!(profile.expose_layout);
         assert_eq!(profile.ch_dir, Some(home.path().join("work")));
         assert_eq!(profile.exec.unwrap().0.into_vec(), ["bash", "-l"]);
         assert_eq!(profile.layout.auto.root, home.path().canonicalize()?);

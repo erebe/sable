@@ -1,12 +1,18 @@
 //! Translate sandbox operations to ordered Bubblewrap arguments and run the child.
 
 use anyhow::{Context, Result};
-use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::{
+    fs::{MemfdFlags, memfd_create},
+    io::{FdFlags, fcntl_setfd},
+};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io,
-    os::fd::{AsFd, AsRawFd},
+    os::{
+        fd::{AsFd, AsRawFd},
+        unix::fs::FileExt,
+    },
     path::Path,
     process::{Command, ExitStatus},
 };
@@ -109,6 +115,22 @@ impl Bwrap {
         Ok(())
     }
 
+    /// Mount `data` read-only at `dst` as a file that exists only in memory.
+    pub fn ro_bind_data(&mut self, data: &[u8], dst: &Path) -> Result<()> {
+        let file = File::from(
+            memfd_create("sable-data", MemfdFlags::CLOEXEC).context("creating a memory file")?,
+        );
+        // Writing at an offset leaves the file position at the start, where bwrap reads.
+        file.write_all_at(data, 0)
+            .context("writing the memory file")?;
+        self.command
+            .arg("--ro-bind-data")
+            .arg(file.as_raw_fd().to_string())
+            .arg(dst);
+        self.files.push(file);
+        Ok(())
+    }
+
     /// Run the program and wait until the sandbox is gone. Stop signals sent to sbl
     /// go to the program, so it can shut down cleanly. `started` runs on another thread
     /// with the program's host PID once the sandbox is set up and the program started.
@@ -182,6 +204,27 @@ mod tests {
                 "/data/shared",
             ]
         );
+    }
+
+    #[test]
+    #[ignore = "requires unprivileged Bubblewrap"]
+    fn data_is_mounted_read_only_from_memory() -> Result<()> {
+        let mut bwrap = Bwrap::new();
+        bwrap.bind_to(Bind::ReadOnly, Path::new("/"), Path::new("/"));
+        bwrap.tmpfs(Path::new("/run"), None);
+        bwrap.ro_bind_data(b"from memory\n", Path::new("/run/sable/data"))?;
+
+        let (status, _) = bwrap.run(
+            vec![
+                "/bin/sh".into(),
+                "-ec".into(),
+                r#"test "$(cat /run/sable/data)" = 'from memory' && ! echo x 2>/dev/null >/run/sable/data"#
+                    .into(),
+            ],
+            |_| (),
+        )?;
+        assert!(status.success());
+        Ok(())
     }
 
     #[test]

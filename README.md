@@ -136,11 +136,32 @@ The two optional isolation settings are top-level booleans. A profile can omit `
 - `no_net: true` creates a private network namespace.
 - `no_dbus: true` limits shared user runtime paths to Wayland and audio.
 
+See [Describe the sandbox to its program](#describe-the-sandbox-to-its-program) for `expose_layout`, a third top-level boolean.
+
 Both settings default to `false` and are saved with the sandbox. Without a profile, Sable uses the same defaults. The environment variables `SANDBOX_NO_NET` and `SANDBOX_NO_DBUS` have no effect.
 
 The optional `env` mapping sets environment variables for the sandboxed program. Values are literal, so `$HOME` stays unexpanded. Use `KEY: ""` for an empty value. Sable always sets `SANDBOX` to the host path and `SANDBOX_NAME` to the sandbox name, overriding any profile values for these keys.
 
 On reopen, the saved assignments override the current host environment. Other variables are inherited on each launch. **Avoid secrets in `env`** because Sable stores these values in plain text in `config.yaml` and passes them as Bubblewrap arguments.
+
+### Describe the sandbox to its program
+
+With `expose_layout: true`, each launch writes a description of the sandbox's mounts to the read-only file `/run/sable/layout` and sets `SANDBOX_LAYOUT` to that path. A program inside, such as a coding agent, can read it to tell which paths are copy-on-write, shared with the host, read-only or temporary, instead of relying on a hand-written list.
+
+```console
+$ sbl dev-42 sh -c 'grep -v "^#" "$SANDBOX_LAYOUT"'
+network   shared
+hidden    /workspaces
+tmpfs     /
+proc      /proc
+...
+overlay   /home/erebe/work/sable  /home/erebe/progs/sable
+bind      /home/erebe/.cargo      /home/erebe/.cargo
+```
+
+The file starts with a legend. Each line gives a type, the sandbox path and, where there is one, the host source, in the order Sable applies them, so a later line at or above a path replaces earlier ones. `hidden` lines list host paths left out of the sandbox, including the store, and `network` says whether the sandbox shares the host's network. Session mounts such as `/tmp`, runtime sockets and GPU devices are included.
+
+The setting defaults to `false` and is saved with the sandbox. The file reveals host paths, such as overlay sources and the store, to the sandboxed program.
 
 ### Starting program and directory
 

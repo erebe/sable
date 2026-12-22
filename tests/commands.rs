@@ -1016,6 +1016,63 @@ fn isolation_defaults_to_false_and_survives_reopen() {
 
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn exposed_layout_describes_the_mounts_read_only_and_survives_reopen() {
+    let fixture = Fixture::new();
+    let profiles = fixture.dir.path().join("config/sable/profile.d");
+    fs::create_dir_all(&profiles).unwrap();
+    let profile = profiles.join("dev.yaml");
+    let shared = fixture.host.join("shared");
+    fs::create_dir(&shared).unwrap();
+    let shared = shared.to_str().unwrap();
+    let script = r#"
+        test "$SANDBOX_LAYOUT" = /run/sable/layout
+        ! echo x 2>/dev/null >"$SANDBOX_LAYOUT"
+        cat "$SANDBOX_LAYOUT"
+    "#;
+    for (name, expose) in [("exposed", true), ("plain", false)] {
+        fs::write(
+            &profile,
+            format!(
+                "match_name: '.*'\nexpose_layout: {expose}\n\
+                 layout:\n  extra:\n    - {{type: bind, src: {shared}, dst: /mnt/shared}}\n"
+            ),
+        )
+        .unwrap();
+        let mut launches = vec![fixture.command()];
+        launches[0].args([name, "-p", "dev"]);
+        launches.push(fixture.command());
+        launches[1].args(["launch", name]);
+        for (first_launch, mut cmd) in [true, false].into_iter().zip(launches) {
+            if !first_launch {
+                fs::remove_file(&profile).unwrap();
+            }
+            let out = cmd.args(["sh", "-ec", script]).output().unwrap();
+            if !expose {
+                assert!(!out.status.success(), "no layout file without the option");
+                continue;
+            }
+            let layout = success(out);
+            let store = fixture.store.to_str().unwrap();
+            for line in [
+                "network  shared".to_owned(),
+                format!("hidden   {store}"),
+                "tmpfs    /run".to_owned(),
+                format!("bind     /mnt/shared  {shared}"),
+            ] {
+                assert!(
+                    layout
+                        .lines()
+                        .any(|l| l.split_whitespace().eq(line.split_whitespace())),
+                    "{line} missing from\n{layout}"
+                );
+            }
+        }
+        fixture.ok(&["rm", name]);
+    }
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn new_sandbox_without_program_starts_the_shell() {
     let f = Fixture::new();
     let profiles = f.dir.path().join("config/sable/profile.d");

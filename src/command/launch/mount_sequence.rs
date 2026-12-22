@@ -11,7 +11,7 @@ use std::{
     path::{self, Path, PathBuf},
 };
 
-use super::launch_plan::LaunchPlan;
+use super::{launch_plan::LaunchPlan, layout_file};
 use crate::command::argv::Argv;
 use crate::utils::{
     bwrap::Bind,
@@ -94,6 +94,11 @@ pub enum Step {
         src: PathBuf,
         dst: PathBuf,
     },
+    /// A read-only file holding `data`, kept only in memory.
+    ReadOnlyData {
+        data: String,
+        dst: PathBuf,
+    },
     UnshareNetwork,
     Chdir(PathBuf),
 }
@@ -134,6 +139,7 @@ pub(super) fn assemble(
             mode: None,
         });
     }
+    let private_run_mounted = steps.len();
 
     let hidden = |path: &Path| plan.extra.excludes(path);
     if !hidden(Path::new("/sys")) {
@@ -167,6 +173,24 @@ pub(super) fn assemble(
             .and_then(|cwd| sandbox_working_dir(cwd, &plan.root, &plan.extra)),
     };
     steps.extend(working_dir.map(Step::Chdir));
+
+    if plan.expose_layout {
+        let data = layout_file::render(sandbox.name, &plan.extra.excluded_roots, &steps);
+        // Right after the private /run, so later mounts cannot make its parent read-only.
+        steps.splice(
+            private_run_mounted..private_run_mounted,
+            [
+                Step::SetEnv {
+                    key: layout_file::ENV.into(),
+                    value: layout_file::PATH.into(),
+                },
+                Step::ReadOnlyData {
+                    data,
+                    dst: layout_file::PATH.into(),
+                },
+            ],
+        );
+    }
     Ok(steps)
 }
 
@@ -291,6 +315,7 @@ mod tests {
             extra,
             no_net: false,
             no_dbus: false,
+            expose_layout: false,
             env: BTreeMap::new(),
             ch_dir: None,
             exec: None,
@@ -388,6 +413,51 @@ mod tests {
                 Step::UnshareNetwork,
                 Step::Chdir("/home/ada/app".into()),
             ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_exposed_layout_follows_the_private_run_and_describes_every_mount() -> Result<()> {
+        let mut plan = plan(
+            "/",
+            vec![entry("/home", EntryKind::ParentDirectory)],
+            Layout {
+                entries: vec![entry(
+                    "/home/ada/work",
+                    EntryKind::Overlay {
+                        src: "/home/ada/src".into(),
+                    },
+                )],
+                excluded_roots: vec!["/store".into()],
+            },
+        );
+        let session = session(Vec::new());
+        let without = assemble(&plan, &session, &sandbox())?;
+        plan.expose_layout = true;
+        let mut with = assemble(&plan, &session, &sandbox())?;
+
+        let run = with
+            .iter()
+            .position(|step| mounted_paths(std::slice::from_ref(step)) == [Path::new("/run")])
+            .expect("the private /run is always mounted");
+        let added: Vec<Step> = with.drain(run + 1..run + 3).collect();
+        assert_eq!(with, without, "nothing else changes");
+        let [
+            Step::SetEnv { key, value },
+            Step::ReadOnlyData { data, dst },
+        ] = added.as_slice()
+        else {
+            panic!("expected the variable and the file: {added:?}");
+        };
+        assert_eq!(
+            (key.as_str(), value.as_os_str()),
+            ("SANDBOX_LAYOUT", "/run/sable/layout".as_ref())
+        );
+        assert_eq!(dst, Path::new("/run/sable/layout"));
+        assert_eq!(
+            *data,
+            layout_file::render("demo", &["/store".into()], &without)
         );
         Ok(())
     }

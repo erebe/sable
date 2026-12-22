@@ -50,7 +50,7 @@ flowchart TD
     Profile -->|auto.type| Policy
     Policy -->|mounts| Plan["LaunchPlan"]
     Extra -->|ordered mounts and exclusions| Plan
-    Profile -->|root, env, no_net, no_dbus, ch_dir, exec, hooks| Plan
+    Profile -->|root, env, no_net, no_dbus, expose_layout, ch_dir, exec, hooks| Plan
     Argv["Program given at creation"] -->|replaces exec| Plan
 ```
 
@@ -64,13 +64,13 @@ Profiles accept a program string or an argument list. Saved `exec` and hook comm
 
 | Lifetime | Data | Used for |
 | --- | --- | --- |
-| Saved in `config.yaml` | `root`, `mounts`, `profile` (the plan's `extra`), `no_net`, `no_dbus`, `env`, `hooks`, and `ch_dir` and `exec` when set. `exec` holds the program given at creation, or else the profile's | Rebuild the same ordered mounts and settings on reopen |
+| Saved in `config.yaml` | `root`, `mounts`, `profile` (the plan's `extra`), `no_net`, `no_dbus`, `env`, `hooks`, and `expose_layout`, `ch_dir` and `exec` when set. `exec` holds the program given at creation, or else the profile's | Rebuild the same ordered mounts and settings on reopen |
 | Stored under the sandbox directory | `upper/` and `work/` | Keep overlay changes and OverlayFS working directories |
 | Recomputed each run | Command-line program, translated working directory, inherited environment, runtime sockets and available devices | Connect the saved plan to the current session |
 
 ## 3. Build and execute the Bubblewrap command
 
-[`HostSession::probe`](../src/command/launch/mount_sequence.rs) first reads everything the launch needs from the current session: runtime sockets, SSH drop-ins, GPU and DNS directories and the working directory. [`mount_sequence::assemble`](../src/command/launch/mount_sequence.rs) then turns the plan and that session into an ordered list of steps without touching the host, so unit tests check the whole order. [`launch::run`](../src/command/launch/run.rs) applies each step to [`Bwrap`](../src/utils/bwrap.rs), which appends arguments in call order. Applying a step is the only point that prepares overlay layers or opens files. `Bwrap` keeps files used by `--file` open until the child inherits their file descriptors (FDs).
+[`HostSession::probe`](../src/command/launch/mount_sequence.rs) first reads everything the launch needs from the current session: runtime sockets, SSH drop-ins, GPU and DNS directories and the working directory. [`mount_sequence::assemble`](../src/command/launch/mount_sequence.rs) then turns the plan and that session into an ordered list of steps without touching the host, so unit tests check the whole order. [`launch::run`](../src/command/launch/run.rs) applies each step to [`Bwrap`](../src/utils/bwrap.rs), which appends arguments in call order. Applying a step is the only point that prepares overlay layers or opens files. `Bwrap` keeps files used by `--file` and `--ro-bind-data` open until the child inherits their file descriptors (FDs).
 
 ```mermaid
 sequenceDiagram
@@ -93,7 +93,7 @@ sequenceDiagram
 
 When Sable finds the program's PID on the status pipe, it starts the `post_launch` commands on their own thread. After Bubblewrap returns, [`launch::run`](../src/command/launch/run.rs) releases the sandbox lock, waits for `post_launch`, then runs `post_stop` with the exit status. [`hooks`](../src/command/hooks.rs) runs each hook's commands in order on the host, and only warns when one fails. `sbl rm` reads `post_delete` from `config.yaml` before deleting the sandbox and runs it afterwards. A missing config means no hook, and a damaged one is reported without blocking removal.
 
-Sable sets up `/proc` and `/dev`, then mounts tmpfs at `/tmp` and `/run` before adding session sockets. With `no_dbus`, it limits runtime sharing to Wayland and audio. It copies host SSH client drop-ins only when the root is `/`. Explicit mounts come last so a profile can cover a directory and then expose selected children.
+Sable sets up `/proc` and `/dev`, then mounts tmpfs at `/tmp` and `/run` before adding session sockets. With `expose_layout`, [`layout_file::render`](../src/command/launch/layout_file.rs) describes every other assembled step, the hidden paths and the network, and Sable inserts that text right after the `/run` tmpfs as a read-only in-memory file at `/run/sable/layout`, named by `SANDBOX_LAYOUT`. Placing it there means no later mount can make its parent read-only and fail the launch. With `no_dbus`, it limits runtime sharing to Wayland and audio. It copies host SSH client drop-ins only when the root is `/`. Explicit mounts come last so a profile can cover a directory and then expose selected children.
 
 Sable applies saved environment overrides, then sets `SANDBOX` to the sandbox directory on the host and `SANDBOX_NAME` to the name from the command line. `no_net` requests a private network namespace. A saved `ch_dir` becomes `--chdir` as written. Otherwise, for a working directory inside the selected root, Sable translates the path relative to that root. If an explicit mount or exclusion covers the working directory, Sable omits `--chdir` so Bubblewrap can choose a fallback. A working directory outside the selected root maps to `/`. With no program on the command line, Sable runs the saved `exec`, then `$SHELL` or `/bin/sh`. A program given on reopen is not saved.
 

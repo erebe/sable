@@ -32,6 +32,8 @@ pub struct LaunchPlan {
     /// Whether to limit sharing from `XDG_RUNTIME_DIR` to Wayland and audio,
     /// leaving out the host's D-Bus session socket.
     pub no_dbus: bool,
+    /// Whether to describe the mounts in a read-only file inside the sandbox.
+    pub expose_layout: bool,
     /// Environment variables from the profile that override inherited values on each launch.
     pub env: BTreeMap<String, String>,
     /// Sandbox directory to start in, overriding the translated host working directory.
@@ -101,6 +103,7 @@ impl LaunchPlan {
             extra,
             no_net: profile.no_net,
             no_dbus: profile.no_dbus,
+            expose_layout: profile.expose_layout,
             env: profile.env.0,
             ch_dir: profile.ch_dir,
             exec: profile.exec.map(|exec| exec.0),

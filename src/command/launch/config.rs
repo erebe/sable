@@ -27,6 +27,8 @@ struct ConfigFile {
     no_dbus: bool,
     env: BTreeMap<String, String>,
     // Absent in configs saved before these settings existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    expose_layout: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ch_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,6 +130,7 @@ impl From<&LaunchPlan> for ConfigFile {
             profile: (&plan.extra).into(),
             no_net: plan.no_net,
             no_dbus: plan.no_dbus,
+            expose_layout: plan.expose_layout,
             env: plan.env.clone(),
             ch_dir: plan.ch_dir.clone(),
             exec: plan.exec.clone().map(SavedCommand),
@@ -144,6 +147,7 @@ impl From<ConfigFile> for LaunchPlan {
             extra: config.profile.into(),
             no_net: config.no_net,
             no_dbus: config.no_dbus,
+            expose_layout: config.expose_layout,
             env: config.env,
             ch_dir: config.ch_dir,
             exec: config.exec.map(|cmd| cmd.0),
@@ -306,6 +310,7 @@ profile:
   excluded_roots: [/projects]
 no_net: true
 no_dbus: false
+expose_layout: true
 env:
   EDITOR: nvim
   LITERAL: "value: # text"
@@ -318,6 +323,7 @@ hooks:
         )?;
         let yaml = serde_saphyr::to_string(&saved)?;
         let plan = LaunchPlan::from(serde_saphyr::from_str::<ConfigFile>(&yaml)?);
+        assert!(plan.expose_layout);
         assert_eq!(plan.env["LITERAL"], "value: # text");
         assert_eq!(plan.ch_dir.as_deref(), Some(Path::new("/work/café")));
         assert_eq!(
@@ -375,15 +381,16 @@ hooks:
     }
 
     #[test]
-    fn configs_saved_before_ch_dir_and_exec_still_load() -> Result<()> {
+    fn configs_saved_before_ch_dir_exec_and_expose_layout_still_load() -> Result<()> {
         let empty = "{entries: [], excluded_roots: []}";
         let yaml = format!(
             "mounts: {empty}\nprofile: {empty}\nno_net: false\nno_dbus: false\nenv: {{}}\n"
         );
         let plan = LaunchPlan::from(serde_saphyr::from_str::<ConfigFile>(&yaml)?);
-        assert!(plan.ch_dir.is_none() && plan.exec.is_none());
+        assert!(plan.ch_dir.is_none() && plan.exec.is_none() && !plan.expose_layout);
         let saved = serde_saphyr::to_string(&ConfigFile::from(&plan))?;
         assert!(!saved.contains("ch_dir") && !saved.contains("exec"));
+        assert!(!saved.contains("expose_layout"));
         Ok(())
     }
 }

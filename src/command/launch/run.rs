@@ -68,6 +68,7 @@ fn apply(bwrap: &mut Bwrap, sandbox: &Sandbox, step: Step) -> Result<()> {
             let (upper, work) = sandbox.prepare_layers(&src)?;
             bwrap.overlay(&src, &upper, &work, &dst);
         }
+        Step::ReadOnlyData { data, dst } => bwrap.ro_bind_data(data.as_bytes(), &dst)?,
         Step::UnshareNetwork => bwrap.unshare_network(),
         Step::Chdir(path) => bwrap.chdir(&path),
     }
