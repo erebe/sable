@@ -8,6 +8,7 @@ mod launch;
 mod layout;
 mod list;
 mod merge;
+mod stop;
 mod systemd_service;
 
 use crate::{

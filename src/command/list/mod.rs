@@ -4,7 +4,7 @@ mod action;
 mod screen;
 mod tui;
 
-use crate::{command::systemd_service, store::Store};
+use crate::{command::stop::State, store::Store};
 use anyhow::Result;
 use std::io::{self, IsTerminal};
 
@@ -22,36 +22,6 @@ fn print_names(store: &Store) -> Result<()> {
         println!("{name}");
     }
     Ok(())
-}
-
-/// Whether a sandbox runs, and whether the service manager owns it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
-    Stopped,
-    /// Held by a launch in a terminal, or by a merge or removal.
-    Running,
-    /// Started with 'launch -d' and running as a user service.
-    Detached,
-}
-
-impl State {
-    fn of(store: &Store, name: &str) -> Result<Self> {
-        Ok(if !store.is_running(name)? {
-            Self::Stopped
-        } else if systemd_service::is_active(name) {
-            Self::Detached
-        } else {
-            Self::Running
-        })
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Stopped => "stopped",
-            Self::Running => "running",
-            Self::Detached => "detached",
-        }
-    }
 }
 
 /// One row of the table.

@@ -5,20 +5,17 @@
 //! post_delete hooks) while hook and systemctl output cannot draw over the table.
 
 use super::State;
-use crate::{command::launch, store::Store};
+use crate::{
+    command::{launch, stop},
+    store::Store,
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env,
     ffi::OsString,
     path::Path,
     process::{Command, Output, Stdio},
-    thread,
-    time::{Duration, Instant},
 };
-
-/// How long a stopped sandbox may take to release its lock. A launch in a terminal
-/// forwards SIGTERM to its program, which may need time to clean up.
-const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
@@ -103,23 +100,10 @@ impl Action {
     }
 }
 
-/// Stop the sandbox through whatever runs it, read now rather than from the table,
-/// and wait until it releases its lock.
+/// Stop the sandbox as found now rather than from the table. A detached one is stopped
+/// by 'sbl stop', whose output is captured.
 fn stop(store: &Store, name: &str) -> Result<()> {
-    match State::of(store, name)? {
-        State::Stopped => return Ok(()),
-        State::Detached => sbl(store, &["stop"], name)?,
-        // A launch in a terminal forwards SIGTERM to its program and exits with it.
-        // A merge or removal holding the lock is killed.
-        State::Running => {
-            let signalled = store.terminate_lock_holders(name)?;
-            ensure!(
-                signalled > 0,
-                "cannot find the process running {name}: it may belong to another user"
-            );
-        }
-    }
-    wait_until_stopped(store, name)
+    stop::stop(store, name, |name| sbl(store, &["stop"], name))
 }
 
 /// A detached start needs a program. Check before stopping, so a sandbox without one
@@ -132,19 +116,6 @@ fn restart(store: &Store, name: &str) -> Result<()> {
     );
     stop(store, name)?;
     sbl(store, &["launch", "--detach"], name)
-}
-
-fn wait_until_stopped(store: &Store, name: &str) -> Result<()> {
-    let deadline = Instant::now() + STOP_TIMEOUT;
-    while store.is_running(name)? {
-        ensure!(
-            Instant::now() < deadline,
-            "{name} is still running after {} s: its program may ignore SIGTERM",
-            STOP_TIMEOUT.as_secs()
-        );
-        thread::sleep(Duration::from_millis(100));
-    }
-    Ok(())
 }
 
 /// Open the sandbox's layout view on the current terminal, and report a failure. Only
