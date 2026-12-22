@@ -2,23 +2,30 @@
 
 use super::{
     Entry, State,
-    action::Status,
+    action::{self, Status},
     load,
     screen::{Confirm, Screen, Step},
 };
 use crate::store::Store;
 use anyhow::{Context, Result};
 use ratatui::{
-    Frame,
-    crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    DefaultTerminal, Frame, Terminal,
+    backend::CrosstermBackend,
+    crossterm::{
+        event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+        execute,
+        terminal::{Clear, ClearType, EnterAlternateScreen, enable_raw_mode},
+    },
     layout::{Constraint, Layout},
     style::{Color, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, BorderType, Clear, Padding, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{
+        Block, BorderType, Clear as ClearWidget, Padding, Paragraph, Row, Table, TableState, Wrap,
+    },
 };
-use std::path::Path;
+use std::{io, path::Path};
 
-const KEYS: &str = " s start  x stop  r restart  d delete  ↑↓ move  q quit";
+const KEYS: &str = " s start  x stop  r restart  d delete  l layout  ↑↓ move  q quit";
 
 /// Restore the terminal even if initialization, drawing or reading a key fails.
 pub(super) fn browse(store: &Store) -> Result<()> {
@@ -32,7 +39,7 @@ pub(super) fn browse(store: &Store) -> Result<()> {
     restored.context("restoring terminal")
 }
 
-fn run(terminal: &mut ratatui::DefaultTerminal, store: &Store, mut screen: Screen) -> Result<()> {
+fn run(terminal: &mut DefaultTerminal, store: &Store, mut screen: Screen) -> Result<()> {
     let mut table = TableState::default();
     loop {
         terminal.draw(|frame| draw(frame, &store.root, &screen, &mut table))?;
@@ -51,8 +58,32 @@ fn run(terminal: &mut ratatui::DefaultTerminal, store: &Store, mut screen: Scree
                 screen.status = Some(action.run(store, &name));
                 refresh(store, &mut screen);
             }
+            Step::Layout(name) => {
+                screen.status = open_layout(terminal, store, &name)?;
+                refresh(store, &mut screen);
+            }
         }
     }
+}
+
+/// Hand the terminal to 'sbl layout view' until the user quits it, then take it back.
+/// Resuming runs even when the view failed, so the table never draws on a cooked
+/// terminal. The panic hook from the first initialization still restores it.
+fn open_layout(
+    terminal: &mut DefaultTerminal,
+    store: &Store,
+    name: &str,
+) -> Result<Option<Status>> {
+    ratatui::try_restore().context("suspending terminal")?;
+    let status = action::layout(store, name);
+    enable_raw_mode().context("resuming terminal")?;
+    execute!(io::stdout(), EnterAlternateScreen, Clear(ClearType::All))
+        .context("resuming terminal")?;
+    // A new terminal starts from an empty buffer, so the next draw repaints the whole
+    // table. Terminal::clear would instead query the cursor position, which some
+    // terminals answer late or never.
+    *terminal = Terminal::new(CrosstermBackend::new(io::stdout())).context("resuming terminal")?;
+    Ok(status)
 }
 
 /// Keep the previous rows when the store cannot be read, and say why.
@@ -194,7 +225,7 @@ fn confirm(frame: &mut Frame, pending: &Confirm) {
     let block = Block::bordered()
         .title(" Confirm ".red().bold())
         .title_bottom(" y yes · any other key cancels ");
-    frame.render_widget(Clear, area);
+    frame.render_widget(ClearWidget, area);
     frame.render_widget(
         Paragraph::new(pending.question.as_str())
             .block(block)

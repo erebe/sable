@@ -12,6 +12,8 @@ pub(super) enum Step {
     Stay,
     Quit,
     Run(Action, String),
+    /// Open the named sandbox's layout view.
+    Layout(String),
 }
 
 /// An action waiting for the user to confirm it.
@@ -58,6 +60,7 @@ impl Screen {
             KeyCode::Char('s') => return self.request(Action::Start),
             KeyCode::Char('x') => return self.request(Action::Stop),
             KeyCode::Char('d') => return self.request(Action::Delete),
+            KeyCode::Char('l') => return self.layout(),
             KeyCode::Up | KeyCode::Char('k') => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.selected = (self.selected + 1).min(last),
             KeyCode::Home | KeyCode::Char('g') => self.selected = 0,
@@ -65,6 +68,12 @@ impl Screen {
             _ => (),
         }
         Step::Stay
+    }
+
+    /// Layout edits are allowed while a sandbox runs, so any state can open it.
+    fn layout(&self) -> Step {
+        self.current()
+            .map_or(Step::Stay, |entry| Step::Layout(entry.name.clone()))
     }
 
     fn request(&mut self, action: Action) -> Step {
@@ -159,6 +168,20 @@ mod tests {
             screen.key(KeyCode::Char('y')),
             Step::Run(Action::Restart, "srv".into())
         );
+    }
+
+    #[test]
+    fn layout_opens_for_the_selected_sandbox_in_any_state() {
+        let mut screen = Screen::new(Vec::new());
+        assert_eq!(screen.key(KeyCode::Char('l')), Step::Stay);
+        screen.reload(entries(&[
+            ("box", State::Stopped),
+            ("srv", State::Detached),
+        ]));
+        assert_eq!(screen.key(KeyCode::Char('l')), Step::Layout("box".into()));
+        screen.key(KeyCode::Down);
+        assert_eq!(screen.key(KeyCode::Char('l')), Step::Layout("srv".into()));
+        assert_eq!(screen.confirm, None);
     }
 
     #[test]

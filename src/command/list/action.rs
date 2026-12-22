@@ -147,15 +147,38 @@ fn wait_until_stopped(store: &Store, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Open the sandbox's layout view on the current terminal, and report a failure. Only
+/// standard error is captured: the view draws on standard output and reads standard
+/// input, and its error would otherwise land on the screen the table hides.
+pub(super) fn layout(store: &Store, name: &str) -> Option<Status> {
+    let result = sbl_command(store, &["layout", "view"], name).and_then(|mut command| {
+        let output = command
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::piped())
+            .output()
+            .with_context(|| format!("running sbl for {name}"))?;
+        outcome(&output)
+    });
+    result
+        .err()
+        .map(|error| Status::Error(format!("{error:#}")))
+}
+
 /// Run an `sbl` subcommand on the sandbox, in the same store.
 fn sbl(store: &Store, command: &[&str], name: &str) -> Result<()> {
-    let program = env::current_exe().context("locating the sbl executable")?;
-    let output = Command::new(program)
-        .args(args(&store.root, command, name))
+    let output = sbl_command(store, command, name)?
         .stdin(Stdio::null())
         .output()
         .with_context(|| format!("running sbl for {name}"))?;
     outcome(&output)
+}
+
+fn sbl_command(store: &Store, command: &[&str], name: &str) -> Result<Command> {
+    let program = env::current_exe().context("locating the sbl executable")?;
+    let mut sbl = Command::new(program);
+    sbl.args(args(&store.root, command, name));
+    Ok(sbl)
 }
 
 fn args(store_root: &Path, command: &[&str], name: &str) -> Vec<OsString> {
@@ -202,6 +225,10 @@ mod tests {
         assert_eq!(
             args(Path::new("/store"), &["launch", "--detach"], "demo"),
             ["--sandbox-root", "/store", "launch", "--detach", "demo"]
+        );
+        assert_eq!(
+            args(Path::new("/store"), &["layout", "view"], "demo"),
+            ["--sandbox-root", "/store", "layout", "view", "demo"]
         );
     }
 

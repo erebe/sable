@@ -80,6 +80,7 @@ pub enum Command {
     /// r to restart it detached and d to delete it, stopping it first if it runs. Stop,
     /// restart and delete ask first: press y to confirm. A sandbox running in a terminal
     /// is stopped by sending SIGTERM to the process holding its lock.
+    /// Press l to open the sandbox's layout view; quitting it returns to the list.
     /// Use the arrows or jk to move and q to quit. Pipes get one name per line.
     #[command(visible_alias = "ls")]
     List {
