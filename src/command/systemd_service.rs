@@ -2,10 +2,12 @@
 
 mod foreground;
 mod identity;
+mod shutdown;
 
 use crate::store::Store;
 use anyhow::{Context, Result, ensure};
 pub(super) use identity::{Service, lookup};
+pub(super) use shutdown::stop_service;
 use std::{
     env,
     ffi::OsString,
@@ -101,19 +103,6 @@ pub(super) fn start(
     }
 }
 
-/// Capture manager output so it cannot draw over the list table.
-pub(super) fn request_stop(name: &str) -> Result<()> {
-    let output = stop_command(&unit(name))
-        .output()
-        .context("running systemctl stop")?;
-    ensure!(
-        output.status.success(),
-        "systemctl failed stopping {name}: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(())
-}
-
 pub(super) fn logs(name: &str, follow: bool, lines: Option<u32>) -> Result<()> {
     run(logs_command(&unit(name), follow, lines))
 }
@@ -157,12 +146,6 @@ fn start_command(
         command.arg(format!("--setenv={name}"));
     }
     command.arg("--").arg(program).args(args);
-    command
-}
-
-fn stop_command(unit: &str) -> Command {
-    let mut command = Command::new("systemctl");
-    command.args(["--user", "--no-block", "stop", unit]);
     command
 }
 
@@ -258,14 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_and_logs_target_the_sandbox_unit() {
-        let stop = stop_command("sbl-demo.service");
-        assert_eq!(stop.get_program(), "systemctl");
-        assert_eq!(
-            args(&stop),
-            ["--user", "--no-block", "stop", "sbl-demo.service"]
-        );
-
+    fn logs_target_the_sandbox_unit() {
         let logs = logs_command("sbl-demo.service", false, None);
         assert_eq!(logs.get_program(), "journalctl");
         assert_eq!(args(&logs), ["--user", "--unit=sbl-demo.service"]);

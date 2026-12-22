@@ -1,7 +1,7 @@
 //! Keep foreground service lifetime tied to the caller, even during startup.
 
-use super::lookup;
-use crate::{command::stop, store::Store};
+use super::{lookup, stop_service};
+use crate::store::Store;
 use anyhow::{Context, Result};
 use rustix::{
     event::{PollFd, PollFlags, poll},
@@ -80,7 +80,7 @@ fn cancel(store: &Store, name: &str, description: &str, child: &mut Child) -> Re
         if let Some(service) = lookup(store, name)? {
             // A duplicate-name launch may have failed. Never stop its winner.
             if service.description == description {
-                stop::stop_service(store, name, service)?;
+                stop_service(store, name, service)?;
             }
             return Ok(());
         }
