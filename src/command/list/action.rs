@@ -5,7 +5,7 @@
 //! post_delete hooks) while hook and systemctl output cannot draw over the table.
 
 use super::State;
-use crate::store::Store;
+use crate::{command::launch, store::Store};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env,
@@ -26,6 +26,8 @@ pub(super) enum Action {
     Start,
     /// Stop a detached sandbox like 'sbl stop NAME', or a launch in a terminal with SIGTERM.
     Stop,
+    /// Stop the sandbox, then start its saved program as a user service.
+    Restart,
     /// Stop the sandbox if it runs, then delete it and its saved changes like 'sbl rm NAME'.
     Delete,
 }
@@ -46,6 +48,7 @@ impl Action {
                 Some(format!("{name} is already running"))
             }
             (Self::Stop, State::Stopped) => Some(format!("{name} is not running")),
+            (Self::Restart, State::Stopped) => Some(format!("{name} is not running · s starts it")),
             _ => None,
         }
     }
@@ -55,6 +58,9 @@ impl Action {
         match (self, state) {
             (Self::Start, _) => None,
             (Self::Stop, _) => Some(format!("Stop {name} and the programs running in it?")),
+            (Self::Restart, _) => Some(format!(
+                "Restart {name}? Its programs stop, then its saved program starts in the background."
+            )),
             (Self::Delete, State::Stopped) => {
                 Some(format!("Delete {name} and all its saved changes?"))
             }
@@ -68,6 +74,7 @@ impl Action {
         let verb = match self {
             Self::Start => "Starting",
             Self::Stop => "Stopping",
+            Self::Restart => "Restarting",
             Self::Delete => "Deleting",
         };
         format!("{verb} {name}…")
@@ -78,6 +85,7 @@ impl Action {
         let result = match self {
             Self::Start => sbl(store, &["launch", "--detach"], name),
             Self::Stop => stop(store, name),
+            Self::Restart => restart(store, name),
             Self::Delete => stop(store, name).and_then(|()| sbl(store, &["remove"], name)),
         };
         match result {
@@ -85,6 +93,7 @@ impl Action {
                 let verb = match self {
                     Self::Start => "Started",
                     Self::Stop => "Stopped",
+                    Self::Restart => "Restarted",
                     Self::Delete => "Deleted",
                 };
                 Status::Info(format!("{verb} {name}"))
@@ -111,6 +120,18 @@ fn stop(store: &Store, name: &str) -> Result<()> {
         }
     }
     wait_until_stopped(store, name)
+}
+
+/// A detached start needs a program. Check before stopping, so a sandbox without one
+/// keeps running instead of ending up stopped.
+fn restart(store: &Store, name: &str) -> Result<()> {
+    let plan = launch::load_config_file(&store.inspect_config(name)?)?;
+    ensure!(
+        plan.exec.is_some(),
+        "{name} has no saved program to start in the background"
+    );
+    stop(store, name)?;
+    sbl(store, &["launch", "--detach"], name)
 }
 
 fn wait_until_stopped(store: &Store, name: &str) -> Result<()> {
@@ -194,6 +215,9 @@ mod tests {
             (Stop, Stopped, true),
             (Stop, Running, false),
             (Stop, Detached, false),
+            (Restart, Stopped, true),
+            (Restart, Running, false),
+            (Restart, Detached, false),
             (Delete, Stopped, false),
             (Delete, Running, false),
         ] {

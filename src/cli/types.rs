@@ -72,15 +72,14 @@ pub enum Command {
     /// Reopening requires valid saved exec and hook commands, even with a program override.
     #[command(after_help = "Example: sbl launch demo -p development")]
     Launch(Launch),
-    /// List named sandboxes, and start, stop or delete them in a table
+    /// List named sandboxes, and start, stop, restart or delete them in a table
     ///
     /// The table shows each sandbox as stopped, running (its lock is held, by a launch,
     /// merge or removal) or detached (started with 'launch -d').
-    /// Press s to start the selected sandbox's saved program with 'launch -d', x to stop it
-    /// and d to delete it, stopping it first if it runs. Stop and delete ask first: press y
-    /// to confirm. A sandbox running in a terminal is stopped by sending SIGTERM to the
-    /// process holding its lock.
-    /// Press r to reload.
+    /// Press s to start the selected sandbox's saved program with 'launch -d', x to stop it,
+    /// r to restart it detached and d to delete it, stopping it first if it runs. Stop,
+    /// restart and delete ask first: press y to confirm. A sandbox running in a terminal
+    /// is stopped by sending SIGTERM to the process holding its lock.
     /// Use the arrows or jk to move and q to quit. Pipes get one name per line.
     #[command(visible_alias = "ls")]
     List {

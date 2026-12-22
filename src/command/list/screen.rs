@@ -11,7 +11,6 @@ use ratatui::crossterm::event::KeyCode;
 pub(super) enum Step {
     Stay,
     Quit,
-    Refresh,
     Run(Action, String),
 }
 
@@ -55,7 +54,7 @@ impl Screen {
         let last = self.sandboxes.len().saturating_sub(1);
         match key {
             KeyCode::Esc | KeyCode::Char('q') => return Step::Quit,
-            KeyCode::Char('r') => return Step::Refresh,
+            KeyCode::Char('r') => return self.request(Action::Restart),
             KeyCode::Char('s') => return self.request(Action::Start),
             KeyCode::Char('x') => return self.request(Action::Stop),
             KeyCode::Char('d') => return self.request(Action::Delete),
@@ -142,6 +141,23 @@ mod tests {
         assert_eq!(
             screen.key(KeyCode::Char('y')),
             Step::Run(Action::Stop, "srv".into())
+        );
+    }
+
+    #[test]
+    fn restart_needs_a_running_sandbox_and_a_confirmation() {
+        let mut screen = Screen::new(entries(&[("box", State::Stopped), ("srv", State::Running)]));
+        assert_eq!(screen.key(KeyCode::Char('r')), Step::Stay);
+        assert_eq!(screen.confirm, None);
+        assert_eq!(
+            screen.status,
+            Some(Status::Info("box is not running · s starts it".into()))
+        );
+        screen.key(KeyCode::Down);
+        assert_eq!(screen.key(KeyCode::Char('r')), Step::Stay);
+        assert_eq!(
+            screen.key(KeyCode::Char('y')),
+            Step::Run(Action::Restart, "srv".into())
         );
     }
 
