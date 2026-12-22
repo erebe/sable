@@ -80,23 +80,21 @@ impl Store {
         Ok(())
     }
 
-    pub fn list(&self) -> Result<()> {
+    /// Names of the sandboxes in the store, sorted. A missing store has none.
+    pub fn names(&self) -> Result<Vec<String>> {
         if !self.root.try_exists()? {
-            return Ok(());
+            return Ok(Vec::new());
         }
         self.check()?;
         let mut names = Vec::new();
         for entry in self.root.read_dir()? {
             let entry = entry?;
             if entry.file_type()?.is_dir() && entry.path().join(UPPER).is_dir() {
-                names.push(entry.file_name());
+                names.push(entry.file_name().to_string_lossy().into_owned());
             }
         }
         names.sort();
-        for name in names {
-            println!("{}", name.to_string_lossy());
-        }
-        Ok(())
+        Ok(names)
     }
 
     /// The named sandbox's directory, whether or not it exists.

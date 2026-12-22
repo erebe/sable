@@ -20,7 +20,7 @@ pub fn run(cli: Cli) -> Result<()> {
     let store = Store::new(&cli.sandbox_root)?;
     match cli.command()? {
         Command::Launch(args) => launch::run(store, args),
-        Command::List => store.list(),
+        Command::List => list(&store),
         Command::Remove { name } => remove(&store, name),
         Command::Layout(command) => layout::run(&store, command),
         Command::Diff(selection) => diff::run(&store, selection),
@@ -45,6 +45,13 @@ pub fn run(cli: Cli) -> Result<()> {
         } => systemd_service::logs(&name, follow, lines),
         Command::Completion { shell, print } => completion::run(shell, print),
     }
+}
+
+fn list(store: &Store) -> Result<()> {
+    for name in store.names()? {
+        println!("{name}");
+    }
+    Ok(())
 }
 
 fn remove(store: &Store, name: String) -> Result<()> {
