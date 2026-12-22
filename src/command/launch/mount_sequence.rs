@@ -6,17 +6,13 @@
 //! host, so the whole sequence is checked by unit tests without Bubblewrap.
 
 use anyhow::Result;
-use std::{
-    ffi::OsString,
-    path::{self, Path, PathBuf},
-};
+use std::path::{self, Path, PathBuf};
 
 use super::{
     launch_plan::LaunchPlan,
     layout_file, podman_service,
     step::{Step, entry_step},
 };
-use crate::command::argv::Argv;
 use crate::utils::{
     bwrap::Bind,
     dns_resolver, gpu,
@@ -188,17 +184,6 @@ pub(super) fn assemble(
         );
     }
     Ok(steps)
-}
-
-/// The command line wins over the saved exec, which wins over the user's shell.
-pub(super) fn program(argv: Vec<OsString>, exec: Option<Argv>, shell: OsString) -> Vec<OsString> {
-    if !argv.is_empty() {
-        return argv;
-    }
-    match exec {
-        Some(exec) => exec.into_vec().into_iter().map(Into::into).collect(),
-        None => vec![shell],
-    }
 }
 
 fn push_layout<'a>(
@@ -634,18 +619,5 @@ mod tests {
                 "{cwd}"
             );
         }
-    }
-
-    #[test]
-    fn the_command_line_wins_over_the_saved_exec_which_wins_over_the_shell() -> Result<()> {
-        let shell = || OsString::from("/bin/zsh");
-        let exec = Some(Argv::new("exec", vec!["herdr".into(), "server".into()])?);
-        assert_eq!(
-            program(vec!["bash".into()], exec.clone(), shell()),
-            [OsString::from("bash")]
-        );
-        assert_eq!(program(Vec::new(), exec, shell()), ["herdr", "server"]);
-        assert_eq!(program(Vec::new(), None, shell()), [shell()]);
-        Ok(())
     }
 }

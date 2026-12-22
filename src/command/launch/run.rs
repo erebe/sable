@@ -1,7 +1,7 @@
 //! Run the assembled launch steps, holding the sandbox lock until the command exits.
 
 use anyhow::Result;
-use std::os::unix::process::ExitStatusExt;
+use std::{ffi::OsString, os::unix::process::ExitStatusExt};
 
 use super::{
     launch_plan::LaunchPlan,
@@ -12,6 +12,7 @@ use super::{
 use crate::{
     cli::Launch,
     command::{
+        argv::Argv,
         hooks::{self, Event, Target},
         systemd_service,
     },
@@ -40,7 +41,7 @@ pub(super) fn run(store: Store, args: Launch, sandbox: Sandbox, plan: LaunchPlan
     for step in steps {
         apply(&mut bwrap, &sandbox, step)?;
     }
-    let argv = mount_sequence::program(args.argv, plan.exec, args.shell);
+    let argv = program(args.argv, plan.exec, args.shell);
     let hooks = plan.hooks;
     let target = Target::new(&store, args.name);
     let (status, post_launch) = {
@@ -73,6 +74,17 @@ pub(super) fn run(store: Store, args: Launch, sandbox: Sandbox, plan: LaunchPlan
     Ok(())
 }
 
+/// The command line wins over the saved exec, which wins over the user's shell.
+fn program(argv: Vec<OsString>, exec: Option<Argv>, shell: OsString) -> Vec<OsString> {
+    if !argv.is_empty() {
+        return argv;
+    }
+    match exec {
+        Some(exec) => exec.into_vec().into_iter().map(Into::into).collect(),
+        None => vec![shell],
+    }
+}
+
 /// The Bubblewrap adapter: the only place a step touches the host, by preparing
 /// overlay layers or opening a file to copy.
 pub(super) fn apply(bwrap: &mut Bwrap, sandbox: &Sandbox, step: Step) -> Result<()> {
@@ -94,4 +106,22 @@ pub(super) fn apply(bwrap: &mut Bwrap, sandbox: &Sandbox, step: Step) -> Result<
         Step::Chdir(path) => bwrap.chdir(&path),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_line_wins_over_the_saved_exec_which_wins_over_the_shell() -> Result<()> {
+        let shell = || OsString::from("/bin/zsh");
+        let exec = Some(Argv::new("exec", vec!["herdr".into(), "server".into()])?);
+        assert_eq!(
+            program(vec!["bash".into()], exec.clone(), shell()),
+            [OsString::from("bash")]
+        );
+        assert_eq!(program(Vec::new(), exec, shell()), ["herdr", "server"]);
+        assert_eq!(program(Vec::new(), None, shell()), [shell()]);
+        Ok(())
+    }
 }
