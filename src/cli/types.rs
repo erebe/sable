@@ -77,7 +77,8 @@ pub enum Command {
     /// The table shows each sandbox as stopped, running (its lock is held, by a launch,
     /// merge or removal) or detached (started with 'launch -d').
     /// Press s to start the selected sandbox's saved program with 'launch -d', x to stop a
-    /// detached sandbox and d to delete it, then y to confirm. Press r to reload.
+    /// detached sandbox and d to delete it. Stop and delete ask first: press y to confirm.
+    /// Press r to reload.
     /// Use the arrows or jk to move and q to quit. Pipes get one name per line.
     #[command(visible_alias = "ls")]
     List {

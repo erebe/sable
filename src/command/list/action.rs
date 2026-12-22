@@ -48,6 +48,15 @@ impl Action {
         }
     }
 
+    /// The question to confirm before an action that stops programs or loses data.
+    pub(super) fn confirmation(self, name: &str) -> Option<String> {
+        match self {
+            Self::Start => None,
+            Self::Stop => Some(format!("Stop {name} and the programs running in it?")),
+            Self::Delete => Some(format!("Delete {name} and all its saved changes?")),
+        }
+    }
+
     pub(super) fn progress(self, name: &str) -> String {
         let verb = match self {
             Self::Start => "Starting",

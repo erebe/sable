@@ -15,12 +15,19 @@ pub(super) enum Step {
     Run(Action, String),
 }
 
+/// An action waiting for the user to confirm it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Confirm {
+    pub(super) action: Action,
+    pub(super) name: String,
+    pub(super) question: String,
+}
+
 pub(super) struct Screen {
     pub(super) sandboxes: Vec<Entry>,
     pub(super) selected: usize,
     pub(super) status: Option<Status>,
-    /// The sandbox waiting for a delete confirmation.
-    pub(super) confirm: Option<String>,
+    pub(super) confirm: Option<Confirm>,
 }
 
 impl Screen {
@@ -38,10 +45,10 @@ impl Screen {
     }
 
     pub(super) fn key(&mut self, key: KeyCode) -> Step {
-        // Only an explicit yes deletes: any other key keeps the sandbox.
-        if let Some(name) = self.confirm.take() {
+        // Only an explicit yes runs the action: any other key leaves the sandbox alone.
+        if let Some(confirm) = self.confirm.take() {
             return match key {
-                KeyCode::Char('y' | 'Y') => Step::Run(Action::Delete, name),
+                KeyCode::Char('y' | 'Y') => Step::Run(confirm.action, confirm.name),
                 _ => Step::Stay,
             };
         }
@@ -51,7 +58,7 @@ impl Screen {
             KeyCode::Char('r') => return Step::Refresh,
             KeyCode::Char('s') => return self.request(Action::Start),
             KeyCode::Char('x') => return self.request(Action::Stop),
-            KeyCode::Char('d') => self.confirm = self.current().map(|entry| entry.name.clone()),
+            KeyCode::Char('d') => return self.request(Action::Delete),
             KeyCode::Up | KeyCode::Char('k') => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.selected = (self.selected + 1).min(last),
             KeyCode::Home | KeyCode::Char('g') => self.selected = 0,
@@ -65,12 +72,21 @@ impl Screen {
         let Some(entry) = self.current() else {
             return Step::Stay;
         };
-        match action.refusal(&entry.name, entry.state) {
-            Some(reason) => {
-                self.status = Some(Status::Info(reason));
+        if let Some(reason) = action.refusal(&entry.name, entry.state) {
+            self.status = Some(Status::Info(reason));
+            return Step::Stay;
+        }
+        let name = entry.name.clone();
+        match action.confirmation(&name) {
+            Some(question) => {
+                self.confirm = Some(Confirm {
+                    action,
+                    name,
+                    question,
+                });
                 Step::Stay
             }
-            None => Step::Run(action, entry.name.clone()),
+            None => Step::Run(action, name),
         }
     }
 
@@ -91,19 +107,22 @@ mod tests {
     use crate::command::list::{State, tests::entries};
 
     #[test]
-    fn delete_runs_only_after_an_explicit_yes() {
-        let mut screen = Screen::new(entries(&[("demo", State::Stopped)]));
-        for cancel in [KeyCode::Char('n'), KeyCode::Esc, KeyCode::Enter] {
-            assert_eq!(screen.key(KeyCode::Char('d')), Step::Stay);
-            assert_eq!(screen.confirm.as_deref(), Some("demo"));
-            assert_eq!(screen.key(cancel), Step::Stay, "{cancel:?}");
-            assert_eq!(screen.confirm, None);
+    fn stop_and_delete_run_only_after_an_explicit_yes() {
+        let mut screen = Screen::new(entries(&[("demo", State::Detached)]));
+        for (key, action) in [('x', Action::Stop), ('d', Action::Delete)] {
+            for cancel in [KeyCode::Char('n'), KeyCode::Esc, KeyCode::Enter] {
+                assert_eq!(screen.key(KeyCode::Char(key)), Step::Stay);
+                let pending = screen.confirm.as_ref().expect("a pending confirmation");
+                assert_eq!((pending.action, pending.name.as_str()), (action, "demo"));
+                assert_eq!(screen.key(cancel), Step::Stay, "{cancel:?}");
+                assert_eq!(screen.confirm, None);
+            }
+            screen.key(KeyCode::Char(key));
+            assert_eq!(
+                screen.key(KeyCode::Char('y')),
+                Step::Run(action, "demo".into())
+            );
         }
-        screen.key(KeyCode::Char('d'));
-        assert_eq!(
-            screen.key(KeyCode::Char('y')),
-            Step::Run(Action::Delete, "demo".into())
-        );
     }
 
     #[test]
@@ -118,11 +137,22 @@ mod tests {
             Some(Status::Info("box runs in a terminal, stop it there".into()))
         );
         screen.key(KeyCode::Down);
+        assert_eq!(screen.key(KeyCode::Char('s')), Step::Stay);
+        assert_eq!(screen.confirm, None);
+        screen.key(KeyCode::Char('x'));
         assert_eq!(
-            screen.key(KeyCode::Char('x')),
+            screen.key(KeyCode::Char('y')),
             Step::Run(Action::Stop, "srv".into())
         );
-        assert_eq!(screen.key(KeyCode::Char('s')), Step::Stay);
+    }
+
+    #[test]
+    fn start_runs_without_confirmation() {
+        let mut screen = Screen::new(entries(&[("demo", State::Stopped)]));
+        assert_eq!(
+            screen.key(KeyCode::Char('s')),
+            Step::Run(Action::Start, "demo".into())
+        );
     }
 
     #[test]

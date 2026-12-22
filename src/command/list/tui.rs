@@ -4,7 +4,7 @@ use super::{
     Entry, State,
     action::Status,
     load,
-    screen::{Screen, Step},
+    screen::{Confirm, Screen, Step},
 };
 use crate::store::Store;
 use anyhow::{Context, Result};
@@ -140,8 +140,8 @@ fn draw(frame: &mut Frame, root: &Path, screen: &Screen, table: &mut TableState)
         let sandboxes = sandbox_table(&screen.sandboxes, body.width).block(block);
         frame.render_stateful_widget(sandboxes, body, table);
     }
-    if let Some(name) = &screen.confirm {
-        confirm(frame, name);
+    if let Some(pending) = &screen.confirm {
+        confirm(frame, pending);
     }
 }
 
@@ -195,16 +195,16 @@ fn status_line(status: &Status) -> Line<'_> {
     }
 }
 
-fn confirm(frame: &mut Frame, name: &str) {
+fn confirm(frame: &mut Frame, pending: &Confirm) {
     let area = frame
         .area()
         .centered(Constraint::Max(64), Constraint::Max(5));
     let block = Block::bordered()
-        .title(" Delete sandbox? ".red().bold())
-        .title_bottom(" y delete · any other key cancels ");
+        .title(" Confirm ".red().bold())
+        .title_bottom(" y yes · any other key cancels ");
     frame.render_widget(Clear, area);
     frame.render_widget(
-        Paragraph::new(format!("Delete {name} and all its saved changes?"))
+        Paragraph::new(pending.question.as_str())
             .block(block)
             .wrap(Wrap { trim: false }),
         area,
