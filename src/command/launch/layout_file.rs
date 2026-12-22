@@ -28,6 +28,7 @@ const LEGEND: &str = "\
 # file      copy of the source made at launch, stored by the mount below it.
 # dir       directory created in the mount below it.
 # symlink   symbolic link. The source column is its target.
+# ro-data   read-only file whose content Sable supplies, kept in memory.
 # proc, dev the sandbox's own /proc and /dev.
 # hidden    host path left out of the sandbox. Only a later line naming it
 #           or a path below it exposes it.
@@ -113,9 +114,8 @@ fn lines_of(step: &Step) -> Vec<Line> {
         Step::Symlink { target, link } => vec![Line::new("symlink", link, Some(target))],
         Step::CopyFile { src, dst, .. } => vec![Line::new("file", dst, Some(src))],
         Step::Overlay { src, dst } => vec![Line::new("overlay", dst, Some(src))],
-        Step::SetEnv { .. } | Step::UnshareNetwork | Step::Chdir(_) | Step::ReadOnlyData { .. } => {
-            Vec::new()
-        }
+        Step::ReadOnlyData { dst, .. } => vec![Line::new("ro-data", dst, None)],
+        Step::SetEnv { .. } | Step::UnshareNetwork | Step::Chdir(_) => Vec::new(),
     }
 }
 
@@ -145,6 +145,10 @@ mod tests {
                 src: "/home/ada/progs/app".into(),
                 dst: "/home/ada/work/app".into(),
             },
+            Step::ReadOnlyData {
+                data: String::new(),
+                dst: "/etc/subuid".into(),
+            },
             Step::Symlink {
                 target: "usr/bin".into(),
                 link: "/bin".into(),
@@ -167,6 +171,7 @@ mod tests {
                 "dir      /home",
                 "bind     /home/ada/.cargo    /home/ada/.cargo",
                 "overlay  /home/ada/work/app  /home/ada/progs/app",
+                "ro-data  /etc/subuid",
                 "symlink  /bin                usr/bin",
             ]
         );
