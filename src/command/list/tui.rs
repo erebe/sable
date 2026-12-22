@@ -42,7 +42,7 @@ pub(super) fn browse(store: &Store) -> Result<()> {
 fn run(terminal: &mut DefaultTerminal, store: &Store, mut screen: Screen) -> Result<()> {
     let mut table = TableState::default();
     loop {
-        terminal.draw(|frame| draw(frame, &store.root, &screen, &mut table))?;
+        terminal.draw(|frame| draw(frame, store.root(), &screen, &mut table))?;
         let key = match read_input()? {
             Input::Quit => return Ok(()),
             Input::Redraw => continue,
@@ -54,7 +54,7 @@ fn run(terminal: &mut DefaultTerminal, store: &Store, mut screen: Screen) -> Res
             Step::Run(action, name) => {
                 // Actions block until sbl exits, which can take a while for a stop.
                 screen.status = Some(Status::Info(action.progress(&name)));
-                terminal.draw(|frame| draw(frame, &store.root, &screen, &mut table))?;
+                terminal.draw(|frame| draw(frame, store.root(), &screen, &mut table))?;
                 screen.status = Some(action.run(store, &name));
                 refresh(store, &mut screen);
             }

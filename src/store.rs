@@ -22,7 +22,7 @@ const CONFIG: &str = "config.yaml";
 const CONTAINERS: &str = "containers";
 
 pub(crate) struct Store {
-    pub root: PathBuf,
+    root: PathBuf,
 }
 
 /// Owning the file keeps the exclusive lock, when acquired, until the operation finishes.
@@ -66,6 +66,11 @@ impl Store {
             root.display()
         );
         Ok(Self { root })
+    }
+
+    /// The validated, absolute store directory.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
     }
 
     fn check(&self) -> Result<()> {

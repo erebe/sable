@@ -10,8 +10,8 @@ pub(super) const HOOKS: &str = "Sable: hooks";
 /// The unit name is shared by all stores in a user session. Keep the identity
 /// machine-readable and independent of how systemctl escapes arbitrary paths.
 fn store_id(store: &Store) -> Result<String> {
-    let meta = fs::metadata(&store.root)
-        .with_context(|| format!("identifying store {}", store.root.display()))?;
+    let meta = fs::metadata(store.root())
+        .with_context(|| format!("identifying store {}", store.root().display()))?;
     Ok(format!("{}:{}", meta.dev(), meta.ino()))
 }
 

@@ -145,7 +145,7 @@ fn sbl(store: &Store, command: &[&str], name: &str) -> Result<()> {
 fn sbl_command(store: &Store, command: &[&str], name: &str) -> Result<Command> {
     let program = env::current_exe().context("locating the sbl executable")?;
     let mut sbl = Command::new(program);
-    sbl.args(args(&store.root, command, name));
+    sbl.args(args(store.root(), command, name));
     Ok(sbl)
 }
 

@@ -78,9 +78,9 @@ impl LaunchPlan {
     fn create_new_sandbox(store: &Store, args: &Launch) -> Result<(Sandbox, Self)> {
         // Invalid profiles and cancelled selections must leave no new sandbox behind.
         let mut plan = match profile::resolve(args)? {
-            Some((file, profile)) => Self::discover(profile, &store.root, &args.dirs.xdg_roots)
+            Some((file, profile)) => Self::discover(profile, store.root(), &args.dirs.xdg_roots)
                 .with_context(|| format!("resolving profile {}", file.display()))?,
-            None => Self::discover(Profile::default(), &store.root, &args.dirs.xdg_roots)?,
+            None => Self::discover(Profile::default(), store.root(), &args.dirs.xdg_roots)?,
         };
         plan.exec = creation_exec(&args.argv, plan.exec.take())?;
         // A missing user manager must not leave a new sandbox behind.

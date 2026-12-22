@@ -38,7 +38,7 @@ impl Target {
     /// Resolve the paths now: `sbl rm` runs its hook after the directory is gone.
     pub(super) fn new(store: &Store, name: String) -> Self {
         Self {
-            store: store.root.clone(),
+            store: store.root().to_owned(),
             dir: store.sandbox_dir(&name),
             name,
         }
@@ -110,12 +110,10 @@ fn command(argv: &Argv, target: &Target, event: Event) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsStr;
+    use std::{ffi::OsStr, path::Path};
 
     fn target() -> Target {
-        let store = Store {
-            root: "/store".into(),
-        };
+        let store = Store::new(Path::new("/store")).expect("an absolute store path is valid");
         Target::new(&store, "demo".into())
     }
 

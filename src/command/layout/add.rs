@@ -28,7 +28,7 @@ pub(super) fn run(
     launch::append_mount(&mut plan.extra, mount, &[])?;
     launch::validate_mounts(&plan.extra, &plan.mounts)?;
     for entry in &plan.extra.entries[first_added..] {
-        keep_store_hidden(entry, &store.root)?;
+        keep_store_hidden(entry, store.root())?;
     }
     check_automatic_overlays(&plan)?;
     launch::replace_config(&sandbox, &plan).context("saving sandbox config")

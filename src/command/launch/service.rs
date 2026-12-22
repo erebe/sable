@@ -14,7 +14,7 @@ pub(in crate::command) fn start(store: &Store, args: Launch) -> Result<()> {
         "--detach needs a program: name one after the sandbox, or set exec in its profile"
     );
     let program = env::current_exe().context("locating the sbl executable")?;
-    let argv = service_args(&store.root, &args.name, args.argv);
+    let argv = service_args(store.root(), &args.name, args.argv);
     // The worker must take its own lock; it will refuse a concurrent merge or launch.
     drop(sandbox);
     systemd_service::start(store, &args.name, args.detach, &program, &argv)?;

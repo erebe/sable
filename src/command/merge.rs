@@ -33,7 +33,7 @@ pub(super) fn run(
         println!("nothing to merge");
         return Ok(());
     }
-    validate(&changes, &store.root, baseline, force)?;
+    validate(&changes, store.root(), baseline, force)?;
     if !yes {
         ensure!(
             io::stdin().is_terminal(),
@@ -54,7 +54,7 @@ pub(super) fn run(
             changes == changes::scan(&upper, filter)?,
             "changes differ from preview, retry merge"
         );
-        validate(&changes, &store.root, baseline, force)?;
+        validate(&changes, store.root(), baseline, force)?;
     }
     apply(&changes, &upper)
         .context("merge failed, some host changes may already have been applied")?;
