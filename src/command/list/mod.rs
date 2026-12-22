@@ -2,10 +2,12 @@
 
 mod action;
 mod screen;
+mod state;
 mod tui;
 
-use crate::{command::stop::State, store::Store};
+use crate::store::Store;
 use anyhow::Result;
+use state::State;
 use std::io::{self, IsTerminal};
 
 /// Open the interactive table in a terminal. Pipes, scripts and shell completion get
