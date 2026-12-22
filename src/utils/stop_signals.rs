@@ -28,10 +28,10 @@ use std::{
 const FORWARDED: [i32; 4] = [SIGTERM, SIGINT, SIGHUP, SIGQUIT];
 
 /// Stop signals caught for sbl. Catch them before starting Bubblewrap so none is missed.
-pub struct StopSignals(Signals);
+pub(super) struct StopSignals(Signals);
 
 impl StopSignals {
-    pub fn catch() -> Result<Self> {
+    pub(super) fn catch() -> Result<Self> {
         Ok(Self(
             Signals::new(FORWARDED).context("catching stop signals")?,
         ))
@@ -39,7 +39,7 @@ impl StopSignals {
 
     /// Forward signals to the program that Bubblewrap reports on its `--json-status-fd`.
     /// `started` runs with the program's host PID once it has started.
-    pub fn forward<T, F>(self, status: PipeReader, started: F) -> Forwarder<T>
+    pub(super) fn forward<T, F>(self, status: PipeReader, started: F) -> Forwarder<T>
     where
         T: Send + 'static,
         F: FnOnce(i32) -> T + Send + 'static,
@@ -50,7 +50,7 @@ impl StopSignals {
     }
 }
 
-pub struct Forwarder<T> {
+pub(super) struct Forwarder<T> {
     handle: Handle,
     thread: JoinHandle<(Option<Sandbox>, Option<T>)>,
 }
@@ -59,7 +59,7 @@ impl<T> Forwarder<T> {
     /// Call once Bubblewrap has exited. Return when every sandboxed process is gone,
     /// so the caller never releases the sandbox lock while one is still running.
     /// Returns what `started` returned, if the program started.
-    pub fn finish(self) -> Option<T> {
+    pub(super) fn finish(self) -> Option<T> {
         self.handle.close();
         // The thread returns once Bubblewrap closes the status pipe, which it has by now.
         let (sandbox, started) = self.thread.join().ok()?;

@@ -9,7 +9,7 @@ use std::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Op {
+pub(crate) enum Op {
     Add,
     Modify,
     Delete,
@@ -17,13 +17,13 @@ pub enum Op {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Change {
+pub(crate) struct Change {
     pub op: Op,
     pub path: PathBuf,
     pub directory: bool,
 }
 
-pub fn print(changes: &[Change]) {
+pub(crate) fn print(changes: &[Change]) {
     for change in changes {
         let letter = match change.op {
             Op::Add => 'A',
@@ -36,7 +36,7 @@ pub fn print(changes: &[Change]) {
     }
 }
 
-pub fn metadata(path: &Path) -> Result<Option<Metadata>> {
+pub(crate) fn metadata(path: &Path) -> Result<Option<Metadata>> {
     match path.symlink_metadata() {
         Ok(meta) => Ok(Some(meta)),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
@@ -44,7 +44,7 @@ pub fn metadata(path: &Path) -> Result<Option<Metadata>> {
     }
 }
 
-pub fn scan(upper: &Path, filter: &Path) -> Result<Vec<Change>> {
+pub(crate) fn scan(upper: &Path, filter: &Path) -> Result<Vec<Change>> {
     let mut changes = Vec::new();
     visit(upper, Path::new("/"), filter, false, &mut changes)?;
     Ok(changes)

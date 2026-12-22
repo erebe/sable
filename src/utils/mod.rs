@@ -1,13 +1,13 @@
 //! Shared Linux filesystem helpers.
 
-pub mod bwrap;
-pub mod display;
-pub mod dns_resolver;
-pub mod gpu;
-pub mod id_ranges;
-pub mod mounts;
-pub mod ssh_config;
-pub mod stop_signals;
-pub mod subids;
-pub mod xdg_dirs;
-pub mod xdg_runtime_dir;
+pub(crate) mod bwrap;
+pub(crate) mod display;
+pub(crate) mod dns_resolver;
+pub(crate) mod gpu;
+pub(crate) mod id_ranges;
+pub(crate) mod mounts;
+pub(crate) mod ssh_config;
+pub(crate) mod stop_signals;
+pub(crate) mod subids;
+pub(crate) mod xdg_dirs;
+pub(crate) mod xdg_runtime_dir;

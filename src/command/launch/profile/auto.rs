@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AutoMount {
+pub(in crate::command::launch) struct AutoMount {
     pub r#type: AutoMode,
     #[serde(default = "default_root")]
     pub root: PathBuf,
@@ -26,7 +26,7 @@ fn default_root() -> PathBuf {
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum AutoMode {
+pub(in crate::command::launch) enum AutoMode {
     Overlay,
     RoBind,
     Bind,

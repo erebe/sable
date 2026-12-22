@@ -18,7 +18,7 @@ enum Command {
 
 #[derive(Debug, Deserialize)]
 #[serde(try_from = "Command")]
-pub struct Exec(pub Argv);
+pub(in crate::command::launch) struct Exec(pub Argv);
 
 impl TryFrom<Command> for Exec {
     type Error = anyhow::Error;

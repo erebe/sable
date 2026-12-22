@@ -40,7 +40,7 @@ const DEFAULT_SANDBOX_ROOT: &str = "/workspaces";
   sbl merge demo -f \"$HOME/progs\"
   sbl rm demo
   sbl completion fish")]
-pub struct Cli {
+pub(crate) struct Cli {
     /// Private directory for named sandboxes
     #[arg(long, global = true, env = "SANDBOX_ROOT", value_name = "DIR", default_value = DEFAULT_SANDBOX_ROOT,
           value_parser = OsStringValueParser::new().map(sandbox_root))]
@@ -52,7 +52,7 @@ pub struct Cli {
 }
 
 impl Cli {
-    pub fn command(self) -> anyhow::Result<Command> {
+    pub(crate) fn command(self) -> anyhow::Result<Command> {
         match (self.command, self.launch) {
             (Some(command), None) => Ok(command),
             (None, Some(launch)) => Ok(Command::Launch(launch)),
@@ -66,7 +66,7 @@ impl Cli {
 }
 
 #[derive(Debug, Subcommand)]
-pub enum Command {
+pub(crate) enum Command {
     /// Run a program in a sandbox (default)
     ///
     /// Requires a systemd user session (254 or later). By default Sable waits for the
@@ -161,7 +161,7 @@ source the file from ~/.bashrc, or add: source <(sbl completion bash --print)"
 
 /// Browse the saved layout or change its explicit mounts.
 #[derive(Debug, Subcommand)]
-pub enum LayoutCommand {
+pub(crate) enum LayoutCommand {
     /// Browse saved mounts and edit explicit entries in a collapsible tree
     ///
     /// Press s to cycle sources: Full, Extra (explicit) and AutoMounts (automatic).
@@ -218,7 +218,7 @@ pub enum LayoutCommand {
 
 /// The type of an explicit mount, named as in a profile's `layout.extra`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum MountType {
+pub(crate) enum MountType {
     /// An empty writable directory, discarded on exit
     Tmpfs,
     /// A copy-on-write view of a host directory, saved in the sandbox
@@ -241,13 +241,13 @@ impl fmt::Display for MountType {
 
 /// A shell that `sbl completion` supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum Shell {
+pub(crate) enum Shell {
     Bash,
     Fish,
 }
 
 #[derive(Debug, Args)]
-pub struct ChangeSelection {
+pub(crate) struct ChangeSelection {
     #[arg(value_parser = name)]
     pub name: String,
     /// Include only this absolute path and its descendants
@@ -257,7 +257,7 @@ pub struct ChangeSelection {
 }
 
 #[derive(Debug, Args)]
-pub struct Launch {
+pub(crate) struct Launch {
     /// Name of the sandbox to create or reopen
     #[arg(value_parser = name)]
     pub name: String,
@@ -279,7 +279,7 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub fn profile_dir(&self) -> Option<PathBuf> {
+    pub(crate) fn profile_dir(&self) -> Option<PathBuf> {
         // XDG_CONFIG_HOME is the first of the resolved XDG roots.
         self.dirs
             .xdg_roots
@@ -289,7 +289,7 @@ impl Launch {
 }
 
 #[derive(Debug, Default)]
-pub struct UserDirs {
+pub(crate) struct UserDirs {
     pub home: Option<PathBuf>,
     pub xdg_roots: Vec<PathBuf>,
 }
@@ -331,7 +331,7 @@ fn sandbox_root(value: OsString) -> PathBuf {
 }
 
 /// Validate paths from both command-line arguments and the interactive editor.
-pub fn absolute_path(path: PathBuf) -> Result<PathBuf, &'static str> {
+pub(crate) fn absolute_path(path: PathBuf) -> Result<PathBuf, &'static str> {
     if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
         return Err("expected an absolute path without '..'");
     }

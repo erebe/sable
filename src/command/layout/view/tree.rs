@@ -10,7 +10,7 @@ use std::{
 
 /// Filter the saved entries before synthesizing their parent directories.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum View {
+pub(super) enum View {
     Full,
     Extra,
     AutoMounts,
@@ -18,7 +18,7 @@ pub enum View {
 
 impl View {
     /// Name the active view after its saved layout section.
-    pub fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Full => "Full",
             Self::Extra => "Extra",
@@ -36,7 +36,7 @@ impl View {
 }
 
 /// One path component, either a saved mount or an implicit parent.
-pub struct Node<'a> {
+pub(super) struct Node<'a> {
     pub path: &'a Path,
     pub mount: Option<&'a Row<'a>>,
     pub parent: Option<usize>,
@@ -48,13 +48,13 @@ pub struct Node<'a> {
 
 /// Preserve branch choices and the cursor across config replacements.
 #[derive(Default)]
-pub struct Position {
+pub(super) struct Position {
     folds: HashMap<PathBuf, bool>,
     selected: usize,
 }
 
 /// Nodes stay in preorder; the selection indexes only visible rows.
-pub struct Tree<'a> {
+pub(super) struct Tree<'a> {
     pub view: View,
     pub types: Types,
     pub automatic: usize,
@@ -67,7 +67,7 @@ pub struct Tree<'a> {
 impl<'a> Tree<'a> {
     /// Sorted destinations share a prefix with the preceding branch. Reuse its
     /// directories, but give stacked mounts at the same path separate rows.
-    pub fn new(rows: &'a [Row<'a>], view: View, types: Types) -> Self {
+    pub(super) fn new(rows: &'a [Row<'a>], view: View, types: Types) -> Self {
         let mut nodes: Vec<Node<'a>> = Vec::new();
         let mut branch: Vec<usize> = Vec::new();
         let (mut automatic, mut explicit) = (0, 0);
@@ -123,7 +123,7 @@ impl<'a> Tree<'a> {
     }
 
     /// Rebuild from the same snapshot, keeping the cursor on the same layer if visible.
-    pub fn filter(&mut self, rows: &'a [Row<'a>], types: Types) {
+    pub(super) fn filter(&mut self, rows: &'a [Row<'a>], types: Types) {
         let current = self.current().and_then(|node| node.mount);
         let mut tree = Self::new(rows, self.view, types);
         tree.restore(&self.position(), None);
@@ -140,7 +140,7 @@ impl<'a> Tree<'a> {
     }
 
     /// Remember only branches, not the whole snapshot.
-    pub fn position(&self) -> Position {
+    pub(super) fn position(&self) -> Position {
         let folds = self
             .nodes
             .iter()
@@ -155,7 +155,7 @@ impl<'a> Tree<'a> {
     }
 
     /// Reveal a newly added mount even if one of its parents was folded.
-    pub fn restore(&mut self, position: &Position, added: Option<&Path>) {
+    pub(super) fn restore(&mut self, position: &Position, added: Option<&Path>) {
         for (index, node) in self.nodes.iter_mut().enumerate() {
             if node.end > index + 1 {
                 if added.is_some_and(|dst| dst != node.path && dst.starts_with(node.path)) {
@@ -176,12 +176,12 @@ impl<'a> Tree<'a> {
     }
 
     /// Whether a node has descendants, including hidden ones.
-    pub fn is_branch(&self, index: usize) -> bool {
+    pub(super) fn is_branch(&self, index: usize) -> bool {
         self.nodes[index].end > index + 1
     }
 
     /// The selected node, absent only for an empty layout.
-    pub fn current(&self) -> Option<&Node<'a>> {
+    pub(super) fn current(&self) -> Option<&Node<'a>> {
         self.visible
             .get(self.selected)
             .map(|&index| &self.nodes[index])
@@ -202,7 +202,7 @@ impl<'a> Tree<'a> {
     }
 
     /// Move only through visible rows. Folding at the cursor keeps it on the branch.
-    pub fn navigate(&mut self, key: KeyCode, page: usize) {
+    pub(super) fn navigate(&mut self, key: KeyCode, page: usize) {
         use KeyCode::*;
         let Some(&index) = self.visible.get(self.selected) else {
             return;

@@ -12,11 +12,13 @@ mod run;
 mod service;
 mod step;
 
-pub use config::{load as load_config, load_file as load_config_file, replace as replace_config};
-pub use extra::{append as append_mount, validate as validate_mounts};
-pub use launch_plan::LaunchPlan;
-pub use profile::{Mappings, Mount, Sources};
-pub use step::{Step, entry_step};
+pub(super) use config::{
+    load as load_config, load_file as load_config_file, replace as replace_config,
+};
+pub(super) use extra::{append as append_mount, validate as validate_mounts};
+pub(super) use launch_plan::LaunchPlan;
+pub(super) use profile::{Mappings, Mount, Sources};
+pub(super) use step::{Step, entry_step};
 
 use anyhow::{Result, ensure};
 use std::path::{Component, Path};

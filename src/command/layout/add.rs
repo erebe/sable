@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Expand and validate the new mount before replacing the saved config.
-pub fn run(
+pub(super) fn run(
     store: &Store,
     name: &str,
     mount_type: MountType,

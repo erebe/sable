@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 #[derive(Default, Deserialize)]
 #[serde(try_from = "BTreeMap<String, String>")]
-pub struct EnvVariables(pub BTreeMap<String, String>);
+pub(in crate::command::launch) struct EnvVariables(pub BTreeMap<String, String>);
 
 impl TryFrom<BTreeMap<String, String>> for EnvVariables {
     type Error = anyhow::Error;

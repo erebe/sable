@@ -24,7 +24,7 @@ const BASH_COMPLETION_SCRIPTS: [&str; 3] = [
     "/etc/bash_completion",
 ];
 
-pub fn run(shell: Shell, print: bool) -> Result<()> {
+pub(super) fn run(shell: Shell, print: bool) -> Result<()> {
     let script = script(shell);
     if print {
         return io::stdout()

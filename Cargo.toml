@@ -27,3 +27,8 @@ xattr = "1"
 lto = "fat"
 codegen-units = 1
 opt-level = 3
+
+[lints.rust]
+# Every module is private, so a plain `pub` never reaches outside the crate. Fix
+# each finding by hand to the narrowest visibility, not with the suggested pub(crate).
+unreachable_pub = "warn"

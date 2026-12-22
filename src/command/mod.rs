@@ -18,7 +18,7 @@ use crate::{
 };
 use anyhow::Result;
 
-pub fn run(cli: Cli) -> Result<()> {
+pub(crate) fn run(cli: Cli) -> Result<()> {
     let store = Store::new(&cli.sandbox_root)?;
     match cli.command()? {
         Command::Launch(args) => launch::start(&store, args),

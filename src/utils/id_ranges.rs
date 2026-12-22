@@ -12,7 +12,7 @@ use std::{ffi::OsString, process::Command};
 /// The current user's IDs and subordinate ranges, mapped into a namespace as
 /// root (0) followed by the ranges in order.
 #[derive(Debug, PartialEq, Eq)]
-pub struct IdRanges {
+pub(crate) struct IdRanges {
     uid: u32,
     gid: u32,
     uids: Vec<Range>,
@@ -27,7 +27,7 @@ struct Range {
 
 /// Read `user`'s subordinate UID and GID ranges with `getsubids`. Fails when the
 /// tool is missing or either list is empty.
-pub fn discover(user: &str) -> Result<IdRanges> {
+pub(crate) fn discover(user: &str) -> Result<IdRanges> {
     Ok(IdRanges {
         uid: getuid().as_raw(),
         gid: getgid().as_raw(),
@@ -37,21 +37,21 @@ pub fn discover(user: &str) -> Result<IdRanges> {
 }
 
 impl IdRanges {
-    pub fn uid(&self) -> u32 {
+    pub(crate) fn uid(&self) -> u32 {
         self.uid
     }
 
-    pub fn gid(&self) -> u32 {
+    pub(crate) fn gid(&self) -> u32 {
         self.gid
     }
 
     /// Arguments for `newuidmap PID` after the PID.
-    pub fn uid_map(&self) -> Vec<OsString> {
+    pub(super) fn uid_map(&self) -> Vec<OsString> {
         map_args(self.uid, &self.uids)
     }
 
     /// Arguments for `newgidmap PID` after the PID.
-    pub fn gid_map(&self) -> Vec<OsString> {
+    pub(super) fn gid_map(&self) -> Vec<OsString> {
         map_args(self.gid, &self.gids)
     }
 }

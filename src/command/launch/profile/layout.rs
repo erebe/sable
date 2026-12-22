@@ -8,7 +8,7 @@ use super::{auto::AutoMount, extra::Mount, hide::Hide, paths};
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ProfileLayout {
+pub(in crate::command::launch) struct ProfileLayout {
     #[serde(default)]
     pub auto: AutoMount,
     pub hide: Option<Hide>,

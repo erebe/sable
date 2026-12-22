@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// Settings saved in `config.yaml` and reused when the sandbox reopens.
-pub struct LaunchPlan {
+pub(in crate::command) struct LaunchPlan {
     /// Host directory that appears as `/` inside the sandbox.
     pub root: PathBuf,
     /// Mounts discovered under `root` with the profile's automatic mount policy applied.
@@ -48,7 +48,7 @@ pub struct LaunchPlan {
 }
 
 impl LaunchPlan {
-    pub fn prepare_sandbox(store: &Store, args: &Launch) -> Result<(Sandbox, Self)> {
+    pub(super) fn prepare_sandbox(store: &Store, args: &Launch) -> Result<(Sandbox, Self)> {
         if store.contains(&args.name)? {
             let prepared = Self::load_existing_sandbox(store, args)?;
             systemd_service::check_available(store, &args.name)?;

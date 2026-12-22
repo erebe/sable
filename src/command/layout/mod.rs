@@ -12,7 +12,7 @@ use crate::{cli::LayoutCommand, store::Store};
 use anyhow::Result;
 
 /// Dispatch a saved layout command.
-pub fn run(store: &Store, command: LayoutCommand) -> Result<()> {
+pub(super) fn run(store: &Store, command: LayoutCommand) -> Result<()> {
     match command {
         LayoutCommand::View { name, plain } => view::run(store, &name, plain),
         LayoutCommand::Add {
@@ -31,7 +31,7 @@ pub fn run(store: &Store, command: LayoutCommand) -> Result<()> {
 mod tests {
     use crate::utils::mounts::{Entry, EntryKind};
 
-    pub fn entry(path: &str, kind: EntryKind) -> Entry {
+    pub(super) fn entry(path: &str, kind: EntryKind) -> Entry {
         Entry {
             path: path.into(),
             kind,

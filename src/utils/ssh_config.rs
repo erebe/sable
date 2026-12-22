@@ -13,7 +13,7 @@ use std::path::Path;
 /// the client reads matching files in lexical order at that point in the config.
 /// Sable copies the snippets into a temporary directory at the same path so the
 /// client can follow the original `Include` without relying on host file ownership.
-pub fn discover(store_root: &Path) -> Result<Layout> {
+pub(crate) fn discover(store_root: &Path) -> Result<Layout> {
     config_layout(Path::new("/etc/ssh/ssh_config.d"), store_root)
 }
 

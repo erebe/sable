@@ -11,7 +11,7 @@ use anyhow::Result;
 use std::io::{self, IsTerminal};
 
 /// Show automatic and explicit entries from one snapshot in either output format.
-pub fn run(store: &Store, name: &str, plain: bool) -> Result<()> {
+pub(super) fn run(store: &Store, name: &str, plain: bool) -> Result<()> {
     if !plain && io::stdin().is_terminal() && io::stdout().is_terminal() {
         return tui::browse(store, name);
     }

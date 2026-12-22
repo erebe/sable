@@ -23,37 +23,37 @@ const KINDS: [Kind; 8] = [
 
 /// Membership is based on the resolved operation, not the CLI's shorter list.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Types([bool; KINDS.len()]);
+pub(super) struct Types([bool; KINDS.len()]);
 
 impl Types {
     /// No type restriction when opening the browser.
-    pub const ALL: Self = Self([true; KINDS.len()]);
+    pub(super) const ALL: Self = Self([true; KINDS.len()]);
 
     /// Whether a row is eligible before grouping paths into branches.
-    pub fn includes(self, kind: Kind) -> bool {
+    pub(super) fn includes(self, kind: Kind) -> bool {
         self.0[kind as usize]
     }
 
     /// Number of checked types, independent of how many mounts match.
-    pub fn count(self) -> usize {
+    pub(super) fn count(self) -> usize {
         self.0.iter().filter(|&&checked| checked).count()
     }
 }
 
 /// Edit a copy so cancelling never changes the active selection.
-pub struct Picker {
+pub(super) struct Picker {
     pub types: Types,
     cursor: usize,
 }
 
 impl Picker {
     /// Start with the types currently displayed.
-    pub fn new(types: Types) -> Self {
+    pub(super) fn new(types: Types) -> Self {
         Self { types, cursor: 0 }
     }
 
     /// Move or toggle checkboxes without submitting the dialog.
-    pub fn input(&mut self, key: KeyCode) {
+    pub(super) fn input(&mut self, key: KeyCode) {
         use KeyCode::*;
         match key {
             Up | Char('k') => self.cursor = self.cursor.saturating_sub(1),
@@ -70,7 +70,7 @@ impl Picker {
     }
 
     /// Keep the highlighted option on screen even in a short terminal.
-    pub fn draw(&self, frame: &mut Frame) {
+    pub(super) fn draw(&self, frame: &mut Frame) {
         let area = frame
             .area()
             .centered(Constraint::Max(56), Constraint::Max(KINDS.len() as u16 + 2));

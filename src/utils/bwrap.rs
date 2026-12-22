@@ -21,21 +21,21 @@ use std::{
 use super::{id_ranges::IdRanges, stop_signals::StopSignals};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Bind {
+pub(crate) enum Bind {
     ReadWrite,
     ReadOnly,
     TryReadOnly,
     Device,
 }
 
-pub struct Bwrap {
+pub(crate) struct Bwrap {
     command: Command,
     // Each --file refers to a live descriptor, not the original filename.
     files: Vec<File>,
 }
 
 impl Bwrap {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut command = Command::new("bwrap");
         command.args([
             "--die-with-parent",
@@ -52,7 +52,7 @@ impl Bwrap {
 
     /// Run as root of a new user namespace, with every capability inside it. The
     /// capabilities only count for namespaces that this user namespace owns.
-    pub fn unshare_user_as_root(&mut self) {
+    pub(crate) fn unshare_user_as_root(&mut self) {
         self.command.args([
             "--unshare-user",
             "--uid",
@@ -64,30 +64,30 @@ impl Bwrap {
         ]);
     }
 
-    pub fn unshare_network(&mut self) {
+    pub(crate) fn unshare_network(&mut self) {
         self.command.arg("--unshare-net");
     }
 
-    pub fn chdir(&mut self, path: &Path) {
+    pub(crate) fn chdir(&mut self, path: &Path) {
         self.command.arg("--chdir").arg(path);
     }
 
     /// Start the program with an empty environment. Bubblewrap applies environment
     /// options while parsing, so call this before any `set_env`.
-    pub fn clear_env(&mut self) {
+    pub(crate) fn clear_env(&mut self) {
         self.command.arg("--clearenv");
     }
 
     /// Keep a host service variable out of the inherited environment.
-    pub fn remove_env(&mut self, key: &str) {
+    pub(crate) fn remove_env(&mut self, key: &str) {
         self.command.env_remove(key);
     }
 
-    pub fn set_env(&mut self, key: &str, value: impl AsRef<OsStr>) {
+    pub(crate) fn set_env(&mut self, key: &str, value: impl AsRef<OsStr>) {
         self.command.arg("--setenv").arg(key).arg(value);
     }
 
-    pub fn bind_to(&mut self, kind: Bind, src: &Path, dst: &Path) {
+    pub(crate) fn bind_to(&mut self, kind: Bind, src: &Path, dst: &Path) {
         let flag = match kind {
             Bind::ReadWrite => "--bind",
             Bind::ReadOnly => "--ro-bind",
@@ -97,11 +97,11 @@ impl Bwrap {
         self.command.arg(flag).arg(src).arg(dst);
     }
 
-    pub fn dir(&mut self, path: &Path) {
+    pub(crate) fn dir(&mut self, path: &Path) {
         self.command.arg("--dir").arg(path);
     }
 
-    pub fn symlink(&mut self, target: &Path, link: &Path) {
+    pub(crate) fn symlink(&mut self, target: &Path, link: &Path) {
         self.command.arg("--symlink").arg(target).arg(link);
     }
 
@@ -111,16 +111,16 @@ impl Bwrap {
         }
     }
 
-    pub fn tmpfs(&mut self, path: &Path, mode: Option<u32>) {
+    pub(crate) fn tmpfs(&mut self, path: &Path, mode: Option<u32>) {
         self.perms(mode);
         self.command.arg("--tmpfs").arg(path);
     }
 
-    pub fn proc_and_dev(&mut self) {
+    pub(crate) fn proc_and_dev(&mut self) {
         self.command.args(["--proc", "/proc", "--dev", "/dev"]);
     }
 
-    pub fn overlay(&mut self, src: &Path, upper: &Path, work: &Path, dst: &Path) {
+    pub(crate) fn overlay(&mut self, src: &Path, upper: &Path, work: &Path, dst: &Path) {
         self.command
             .arg("--overlay-src")
             .arg(src)
@@ -130,7 +130,7 @@ impl Bwrap {
             .arg(dst);
     }
 
-    pub fn copy_file(&mut self, src: &Path, dst: &Path, mode: Option<u32>) -> Result<()> {
+    pub(crate) fn copy_file(&mut self, src: &Path, dst: &Path, mode: Option<u32>) -> Result<()> {
         let file = File::open(src).with_context(|| format!("opening {}", src.display()))?;
         self.perms(mode);
         self.command
@@ -142,7 +142,7 @@ impl Bwrap {
     }
 
     /// Mount `data` read-only at `dst` as a file that exists only in memory.
-    pub fn ro_bind_data(&mut self, data: &[u8], dst: &Path) -> Result<()> {
+    pub(crate) fn ro_bind_data(&mut self, data: &[u8], dst: &Path) -> Result<()> {
         let file = File::from(
             memfd_create("sable-data", MemfdFlags::CLOEXEC).context("creating a memory file")?,
         );
@@ -161,7 +161,11 @@ impl Bwrap {
     /// go to the program, so it can shut down cleanly. `started` runs on another thread
     /// with the program's host PID once the sandbox is set up and the program started.
     /// Its result comes back with the exit status.
-    pub fn run<T, F>(mut self, argv: Vec<OsString>, started: F) -> Result<(ExitStatus, Option<T>)>
+    pub(crate) fn run<T, F>(
+        mut self,
+        argv: Vec<OsString>,
+        started: F,
+    ) -> Result<(ExitStatus, Option<T>)>
     where
         T: Send + 'static,
         F: FnOnce(i32) -> T + Send + 'static,
@@ -193,7 +197,7 @@ impl Bwrap {
     /// creates the namespaces, reports its child's PID on `--info-fd`, then waits on
     /// `--userns-block-fd` until the maps are in place. The program runs in its own
     /// process group, so signals typed at the terminal reach only the sandbox.
-    pub fn spawn_with_id_maps(
+    pub(crate) fn spawn_with_id_maps(
         mut self,
         argv: Vec<OsString>,
         ranges: &IdRanges,

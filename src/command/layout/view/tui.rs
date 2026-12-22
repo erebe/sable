@@ -31,7 +31,7 @@ use ratatui::{
 use std::path::{Path, PathBuf};
 
 /// Restore the terminal even if initialization, drawing or reading a key fails.
-pub fn browse(store: &Store, name: &str) -> Result<()> {
+pub(super) fn browse(store: &Store, name: &str) -> Result<()> {
     let result = ratatui::try_init()
         .context("initializing terminal")
         .and_then(|mut terminal| {

@@ -19,12 +19,12 @@ use std::{
 };
 
 use crate::cli::Launch;
-pub use auto::{AutoMode, AutoMount};
+pub(super) use auto::{AutoMode, AutoMount};
 use env::EnvVariables;
 use exec::Exec;
-pub use extra::{Mappings, Mount, Sources};
-pub use hooks::Hooks;
-pub use layout::ProfileLayout;
+pub(in crate::command) use extra::{Mappings, Mount, Sources};
+pub(super) use hooks::Hooks;
+pub(super) use layout::ProfileLayout;
 
 #[derive(Deserialize)]
 struct ProfileForSelect {
@@ -34,7 +34,7 @@ struct ProfileForSelect {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Profile {
+pub(super) struct Profile {
     // ProfileForSelect handles matching. Explicit profiles must still supply a valid regex.
     #[serde(rename = "match_name", with = "serde_regex")]
     _match_name: Regex,
@@ -81,7 +81,7 @@ impl Default for Profile {
 }
 
 /// Return the selected profile and its filename for launch-time diagnostics.
-pub fn resolve(args: &Launch) -> Result<Option<(PathBuf, Profile)>> {
+pub(super) fn resolve(args: &Launch) -> Result<Option<(PathBuf, Profile)>> {
     let Some(file) = select(args)? else {
         return Ok(None);
     };

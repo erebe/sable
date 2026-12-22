@@ -9,7 +9,7 @@ use crate::command::hooks;
 /// or a list holding a program and its arguments.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Hooks {
+pub(in crate::command::launch) struct Hooks {
     #[serde(default)]
     post_launch: Vec<Exec>,
     #[serde(default)]

@@ -8,7 +8,7 @@ use super::paths;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum Mount {
+pub(in crate::command) enum Mount {
     Tmpfs {
         #[serde(alias = "src", deserialize_with = "paths::deserialize")]
         dst: Vec<PathBuf>,
@@ -25,7 +25,7 @@ pub enum Mount {
     deny_unknown_fields,
     expecting = "src or user with an optional dst, or xdg with a list of programs"
 )]
-pub enum Sources {
+pub(in crate::command) enum Sources {
     Paths(Mappings),
     Xdg {
         xdg: Vec<String>,
@@ -39,7 +39,7 @@ pub enum Sources {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Mappings {
+pub(in crate::command) struct Mappings {
     #[serde(deserialize_with = "paths::deserialize")]
     pub src: Vec<PathBuf>,
     #[serde(default, deserialize_with = "paths::optional")]

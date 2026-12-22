@@ -3,7 +3,7 @@
 use std::path::Path;
 
 /// Escape controls so a path always stays on one line.
-pub fn one_line(path: &Path) -> String {
+pub(crate) fn one_line(path: &Path) -> String {
     let mut line = String::new();
     for c in path.display().to_string().chars() {
         if c.is_control() {

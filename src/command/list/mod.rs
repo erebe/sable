@@ -12,7 +12,7 @@ use std::io::{self, IsTerminal};
 
 /// Open the interactive table in a terminal. Pipes, scripts and shell completion get
 /// one sandbox name per line.
-pub fn run(store: &Store, plain: bool) -> Result<()> {
+pub(super) fn run(store: &Store, plain: bool) -> Result<()> {
     if !plain && io::stdin().is_terminal() && io::stdout().is_terminal() {
         return tui::browse(store);
     }

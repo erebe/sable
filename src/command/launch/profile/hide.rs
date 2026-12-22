@@ -7,7 +7,7 @@ use super::paths;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Hide {
+pub(in crate::command::launch) struct Hide {
     #[serde(deserialize_with = "paths::deserialize")]
     pub src: Vec<PathBuf>,
 }

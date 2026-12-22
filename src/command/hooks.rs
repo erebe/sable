@@ -17,7 +17,7 @@ pub(super) type Commands = Vec<Argv>;
 
 /// Commands saved in `config.yaml`. An empty list runs nothing.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub(crate) struct Hooks {
+pub(super) struct Hooks {
     /// Run once the sandboxed program has started, without delaying it.
     pub post_launch: Commands,
     /// Run after the sandbox has exited and its lock is released.
@@ -28,7 +28,7 @@ pub(crate) struct Hooks {
 
 /// The sandbox a hook is about.
 #[derive(Debug, Clone)]
-pub(crate) struct Target {
+pub(super) struct Target {
     store: PathBuf,
     dir: PathBuf,
     name: String,
@@ -36,7 +36,7 @@ pub(crate) struct Target {
 
 impl Target {
     /// Resolve the paths now: `sbl rm` runs its hook after the directory is gone.
-    pub(crate) fn new(store: &Store, name: String) -> Self {
+    pub(super) fn new(store: &Store, name: String) -> Self {
         Self {
             store: store.root.clone(),
             dir: store.sandbox_dir(&name),
@@ -46,7 +46,7 @@ impl Target {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Event {
+pub(super) enum Event {
     Launched { pid: i32 },
     Stopped { exit_code: i32 },
     Deleted,

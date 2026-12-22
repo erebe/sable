@@ -9,7 +9,7 @@ use std::{fmt::Write, path::Path};
 
 /// The saved section an entry came from, independent of how it is mounted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Origin {
+pub(super) enum Origin {
     Automatic,
     /// The original index identifies the selected entry even at stacked destinations.
     Explicit(usize),
@@ -17,7 +17,7 @@ pub enum Origin {
 
 impl Origin {
     /// Origin shown in the tree and plain table.
-    pub fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Automatic => "auto",
             Self::Explicit(_) => "explicit",
@@ -27,7 +27,7 @@ impl Origin {
 
 /// The saved setup operations include more kinds than `layout add` accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
+pub(super) enum Kind {
     Tmpfs,
     Overlay,
     Bind,
@@ -40,7 +40,7 @@ pub enum Kind {
 
 impl Kind {
     /// Short label for the resolved launch operation.
-    pub fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Tmpfs => "tmpfs",
             Self::Overlay => "overlay",
@@ -55,7 +55,7 @@ impl Kind {
 }
 
 /// Keep the original path for comparison, never the escaped display string.
-pub struct Row<'a> {
+pub(super) struct Row<'a> {
     pub path: &'a Path,
     pub origin: Origin,
     pub kind: Kind,
@@ -99,13 +99,17 @@ impl<'a> Row<'a> {
 }
 
 /// Resolve both saved groups without probing the host or changing application order.
-pub fn from_plan(plan: &LaunchPlan) -> Result<Vec<Row<'_>>> {
+pub(super) fn from_plan(plan: &LaunchPlan) -> Result<Vec<Row<'_>>> {
     rows(&plan.root, &plan.mounts.entries, &plan.extra.entries)
 }
 
 /// Automatic entries use the configured root. Explicit sources are host paths.
 /// Stable sorting keeps stacked mounts in application order at each destination.
-pub fn rows<'a>(root: &Path, automatic: &'a [Entry], extra: &'a [Entry]) -> Result<Vec<Row<'a>>> {
+pub(super) fn rows<'a>(
+    root: &Path,
+    automatic: &'a [Entry],
+    extra: &'a [Entry],
+) -> Result<Vec<Row<'a>>> {
     let mut rows = automatic
         .iter()
         .map(|e| Row::new(e, Origin::Automatic, root))
@@ -121,7 +125,7 @@ pub fn rows<'a>(root: &Path, automatic: &'a [Entry], extra: &'a [Entry]) -> Resu
 }
 
 /// Align the optional source or link target after the widest destination.
-pub fn render(rows: &[Row]) -> Result<String> {
+pub(super) fn render(rows: &[Row]) -> Result<String> {
     let width = |cell: fn(&Row) -> usize| rows.iter().map(cell).max().unwrap_or(0);
     let position_width = rows.len().to_string().len();
     let origin_width = width(|row| row.origin.label().len());

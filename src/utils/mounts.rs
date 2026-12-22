@@ -12,14 +12,14 @@ use std::{
 
 /// Entries are ordered so that a parent always precedes its children.
 #[derive(Debug, Default)]
-pub struct Layout {
+pub(crate) struct Layout {
     pub entries: Vec<Entry>,
     /// Omit hidden paths and picker roots from automatic mounts.
     pub excluded_roots: Vec<PathBuf>,
 }
 
 impl Layout {
-    pub fn excludes(&self, path: &Path) -> bool {
+    pub(crate) fn excludes(&self, path: &Path) -> bool {
         self.excluded_roots
             .iter()
             .any(|root| path.starts_with(root))
@@ -28,7 +28,7 @@ impl Layout {
     /// Host paths under `root` that discovery leaves to these explicit mounts: each
     /// mount covering an overlay source, so a parent automatic overlay never mounts
     /// the same persistent upper/work directories a second time.
-    pub fn left_to_explicit_mounts(&self, root: &Path) -> Result<Vec<PathBuf>> {
+    pub(crate) fn left_to_explicit_mounts(&self, root: &Path) -> Result<Vec<PathBuf>> {
         let mut paths = Vec::new();
         for mount in &self.entries {
             let host = root.join(mount.path.strip_prefix("/")?);
@@ -42,7 +42,7 @@ impl Layout {
     }
 
     /// Append entries in mount order.
-    pub fn merge(mut self, other: Self) -> Self {
+    pub(crate) fn merge(mut self, other: Self) -> Self {
         self.entries.extend(other.entries);
         self.excluded_roots.extend(other.excluded_roots);
         self
@@ -50,13 +50,13 @@ impl Layout {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Entry {
+pub(crate) struct Entry {
     pub path: PathBuf,
     pub kind: EntryKind,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum EntryKind {
+pub(crate) enum EntryKind {
     Symlink {
         target: PathBuf,
     },
@@ -93,13 +93,13 @@ pub enum EntryKind {
 }
 
 #[derive(Clone, Debug)]
-pub struct Mounts {
+pub(crate) struct Mounts {
     overlayable_by_target: HashMap<PathBuf, bool>,
 }
 
 impl Mounts {
     /// Discover the host layout, excluding paths hidden or rebuilt by the profile.
-    pub fn discover(root: &Path, profile: &Layout) -> Result<Layout> {
+    pub(crate) fn discover(root: &Path, profile: &Layout) -> Result<Layout> {
         if profile.excludes(root) {
             return Ok(Layout::default());
         }

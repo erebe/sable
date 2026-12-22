@@ -29,7 +29,7 @@ use ratatui::{
 use std::path::{Path, PathBuf};
 
 /// Filtering only changes the display. Successful mount edits require a fresh snapshot.
-pub enum Action {
+pub(super) enum Action {
     Stay,
     Cancel,
     Filtered(Types),
@@ -38,7 +38,7 @@ pub enum Action {
 }
 
 /// A form or confirmation shown over the tree.
-pub enum Editor {
+pub(super) enum Editor {
     Filter(Picker),
     Add(Form),
     Delete { index: usize, description: String },
@@ -47,12 +47,12 @@ pub enum Editor {
 
 impl Editor {
     /// Start with a temporary filesystem, which needs no host source.
-    pub fn add(sandbox_root: &Path) -> Self {
+    pub(super) fn add(sandbox_root: &Path) -> Self {
         Self::Add(Form::new(sandbox_root))
     }
 
     /// Display the source as well as the destination to distinguish stacked entries.
-    pub fn delete(selected: Option<&Row>) -> Self {
+    pub(super) fn delete(selected: Option<&Row>) -> Self {
         let Some(Row {
             origin: Origin::Explicit(index),
             kind,
@@ -76,7 +76,7 @@ impl Editor {
     }
 
     /// Accept a single literal path only in a text field.
-    pub fn paste(&mut self, text: &str) {
+    pub(super) fn paste(&mut self, text: &str) {
         if let Self::Add(form) = self
             && form.field != 0
         {
@@ -97,7 +97,13 @@ impl Editor {
     }
 
     /// Dispatch an accepted edit through the same locked commands as the CLI.
-    pub fn key(&mut self, key: KeyCode, store: &Store, name: &str, snapshot: &[Entry]) -> Action {
+    pub(super) fn key(
+        &mut self,
+        key: KeyCode,
+        store: &Store,
+        name: &str,
+        snapshot: &[Entry],
+    ) -> Action {
         use KeyCode::*;
         if key == Esc {
             return Action::Cancel;
@@ -144,7 +150,7 @@ impl Editor {
     }
 
     /// Render a compact dialog, keeping the controls visible on short screens.
-    pub fn draw(&self, frame: &mut Frame) {
+    pub(super) fn draw(&self, frame: &mut Frame) {
         let area = frame
             .area()
             .centered(Constraint::Max(82), Constraint::Max(12));
@@ -187,7 +193,7 @@ impl Editor {
 
 /// The first field selects the type, followed by one or two absolute paths.
 #[derive(Default)]
-pub struct Form {
+pub(super) struct Form {
     kind: usize,
     field: usize,
     path: String,

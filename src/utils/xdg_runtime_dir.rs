@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use std::path::PathBuf;
 
 /// Give applications private runtime storage and access to selected host services.
-pub fn discover(dir: Option<PathBuf>, no_dbus: bool) -> Result<Layout> {
+pub(crate) fn discover(dir: Option<PathBuf>, no_dbus: bool) -> Result<Layout> {
     let mut layout = Layout::default();
     // Commands started outside a login session can run without a runtime directory.
     let Some(dir) = dir.filter(|path| path.is_dir()) else {

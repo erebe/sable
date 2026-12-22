@@ -21,26 +21,26 @@ const CREATED: &str = ".created";
 const CONFIG: &str = "config.yaml";
 const CONTAINERS: &str = "containers";
 
-pub struct Store {
+pub(crate) struct Store {
     pub root: PathBuf,
 }
 
 /// Owning the file keeps the exclusive lock, when acquired, until the operation finishes.
 /// Callers reach entries through methods, so the directory layout stays in this module.
-pub struct Sandbox {
+pub(crate) struct Sandbox {
     path: PathBuf,
     _lock: File,
 }
 
 #[derive(PartialEq, Eq)]
-pub enum Mode {
+pub(crate) enum Mode {
     Create,
     Modify,
 }
 
 /// What to do when another process holds the sandbox lock.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Lock {
+pub(crate) enum Lock {
     /// Fail with a busy sandbox.
     Required,
     /// Warn and continue without the lock. The caller races the lock holder.
@@ -48,7 +48,7 @@ pub enum Lock {
 }
 
 impl Store {
-    pub fn new(root: &Path) -> Result<Self> {
+    pub(crate) fn new(root: &Path) -> Result<Self> {
         ensure!(!root.is_symlink(), "sandbox root cannot be a symbolic link");
         // Resolve existing ancestors even when the store hasn't been created yet.
         let root = std::path::absolute(root)?;
@@ -82,7 +82,7 @@ impl Store {
     }
 
     /// Names of the sandboxes in the store, sorted. A missing store has none.
-    pub fn names(&self) -> Result<Vec<String>> {
+    pub(crate) fn names(&self) -> Result<Vec<String>> {
         if !self.root.try_exists()? {
             return Ok(Vec::new());
         }
@@ -100,7 +100,7 @@ impl Store {
 
     /// Whether another process holds the sandbox lock: a launch, or a merge or removal.
     /// A sandbox that never launched has no lock file and is not running.
-    pub fn is_running(&self, name: &str) -> Result<bool> {
+    pub(crate) fn is_running(&self, name: &str) -> Result<bool> {
         let path = self.inspect(name)?.join(LOCK);
         let lock = match File::options()
             .read(true)
@@ -125,17 +125,17 @@ impl Store {
     }
 
     /// The named sandbox's directory, whether or not it exists.
-    pub fn sandbox_dir(&self, name: &str) -> PathBuf {
+    pub(crate) fn sandbox_dir(&self, name: &str) -> PathBuf {
         self.root.join(name)
     }
 
     /// Whether a sandbox, possibly damaged, already uses this name.
-    pub fn contains(&self, name: &str) -> Result<bool> {
+    pub(crate) fn contains(&self, name: &str) -> Result<bool> {
         Ok(self.sandbox_dir(name).try_exists()?)
     }
 
     /// A live diff may read a running sandbox without acquiring its lock.
-    pub fn inspect_upper(&self, name: &str) -> Result<PathBuf> {
+    pub(crate) fn inspect_upper(&self, name: &str) -> Result<PathBuf> {
         let path = self.inspect(name)?;
         check_layers(&path, false)?;
         Ok(path.join(UPPER))
@@ -143,7 +143,7 @@ impl Store {
 
     /// The saved config of a sandbox that may be running. A config is only ever
     /// published by renaming a complete file, so reading it needs no lock.
-    pub fn inspect_config(&self, name: &str) -> Result<PathBuf> {
+    pub(crate) fn inspect_config(&self, name: &str) -> Result<PathBuf> {
         Ok(self.inspect(name)?.join(CONFIG))
     }
 
@@ -156,20 +156,20 @@ impl Store {
 
     /// Hold only the config lock across a layout read-modify-write. A running
     /// sandbox uses its in-memory plan and need not release its runtime lock.
-    pub fn open_for_layout(&self, name: &str) -> Result<Sandbox> {
+    pub(crate) fn open_for_layout(&self, name: &str) -> Result<Sandbox> {
         let path = self.inspect(name)?;
         let lock = lock_config(&path)?;
         check_layers(&path, false)?;
         Ok(Sandbox { path, _lock: lock })
     }
 
-    pub fn open(&self, name: &str, mode: Mode) -> Result<Sandbox> {
+    pub(crate) fn open(&self, name: &str, mode: Mode) -> Result<Sandbox> {
         self.open_with(name, mode, Lock::Required)
     }
 
     /// Open an existing sandbox. With `Lock::IgnoreBusy`, the lock is still taken
     /// when free, so only an existing holder is bypassed.
-    pub fn open_existing(&self, name: &str, lock: Lock) -> Result<Sandbox> {
+    pub(crate) fn open_existing(&self, name: &str, lock: Lock) -> Result<Sandbox> {
         self.open_with(name, Mode::Modify, lock)
     }
 
@@ -279,11 +279,11 @@ fn check_layers(path: &Path, create: bool) -> Result<()> {
 
 impl Sandbox {
     /// The sandbox directory, for display and for the `SANDBOX` variable.
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
-    pub fn upper(&self) -> PathBuf {
+    pub(crate) fn upper(&self) -> PathBuf {
         self.path.join(UPPER)
     }
 
@@ -292,20 +292,20 @@ impl Sandbox {
     }
 
     /// The saved launch plan. Its format belongs to the launch command.
-    pub fn config_file(&self) -> PathBuf {
+    pub(crate) fn config_file(&self) -> PathBuf {
         self.path.join(CONFIG)
     }
 
     /// The private Podman service's state: images, volumes and its API socket.
     /// Its layout belongs to the launch command.
-    pub fn containers_dir(&self) -> PathBuf {
+    pub(crate) fn containers_dir(&self) -> PathBuf {
         self.path.join(CONTAINERS)
     }
 
     /// Host paths modified after this time conflict with a merge: the sandbox's
     /// creation, or its last full merge. Sandboxes from before the stamp existed
     /// fall back to the age of the upper layer.
-    pub fn baseline(&self) -> Result<SystemTime> {
+    pub(crate) fn baseline(&self) -> Result<SystemTime> {
         let stamp = self.path.join(CREATED);
         match stamp.symlink_metadata() {
             Ok(meta) => {
@@ -322,7 +322,7 @@ impl Sandbox {
 
     /// Measure later conflicts from now. Only a full merge may call this: a partial
     /// one would hide conflicts outside the merged subtree.
-    pub fn mark_merged(&self) -> Result<()> {
+    pub(crate) fn mark_merged(&self) -> Result<()> {
         File::options()
             .write(true)
             .create(true)
@@ -333,13 +333,13 @@ impl Sandbox {
         Ok(())
     }
 
-    pub fn prepare_layers(&self, path: &Path) -> Result<(PathBuf, PathBuf)> {
+    pub(crate) fn prepare_layers(&self, path: &Path) -> Result<(PathBuf, PathBuf)> {
         let upper = layer_dir(&self.upper(), path)?;
         let work = layer_dir(&self.work(), path)?;
         Ok((upper, work))
     }
 
-    pub fn remove(&self) -> Result<()> {
+    pub(crate) fn remove(&self) -> Result<()> {
         // OverlayFS can leave mode-000 directories in work/. Never chmod files
         // or follow symlinks from the overlay into the host filesystem.
         fn unlock_dirs(path: &Path) -> Result<()> {

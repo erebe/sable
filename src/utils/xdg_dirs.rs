@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use std::{fs, io::ErrorKind, path::PathBuf};
 
-pub fn discover(programs: &[String], roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
+pub(crate) fn discover(programs: &[String], roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
     ensure!(!programs.is_empty(), "xdg requires at least one program");
     ensure!(!roots.is_empty(), "cannot determine home directory for xdg");
     let mut paths = Vec::new();

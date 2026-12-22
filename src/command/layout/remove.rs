@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
 /// The CLI addresses a destination, whereas the tree can select a specific layer.
-pub enum Target<'a> {
+pub(super) enum Target<'a> {
     Destination(&'a Path),
     Selected { index: usize, snapshot: &'a [Entry] },
 }
@@ -35,7 +35,7 @@ impl Target<'_> {
 }
 
 /// Resolve the target under the config lock, then drop exactly one entry.
-pub fn run(store: &Store, name: &str, target: Target<'_>) -> Result<()> {
+pub(super) fn run(store: &Store, name: &str, target: Target<'_>) -> Result<()> {
     let sandbox = store.open_for_layout(name)?;
     let mut plan = launch::load_config(&sandbox)?;
     let index = target.index(name, &plan.extra.entries)?;

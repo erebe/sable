@@ -12,7 +12,7 @@ const FILES: [&str; 2] = ["/etc/subuid", "/etc/subgid"];
 /// The sandbox paths of the subordinate ID files present under `root`, the host
 /// directory that appears as `/`. Missing files are left out, so masking them
 /// never creates an empty file in an overlay.
-pub fn discover(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn discover(root: &Path) -> Vec<PathBuf> {
     FILES
         .iter()
         .map(PathBuf::from)

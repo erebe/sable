@@ -36,7 +36,7 @@ pub(super) struct HostSession {
 }
 
 impl HostSession {
-    pub fn probe(
+    pub(super) fn probe(
         runtime_dir: Option<PathBuf>,
         plan: &LaunchPlan,
         store_root: &Path,
