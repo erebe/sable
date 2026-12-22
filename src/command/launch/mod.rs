@@ -7,6 +7,7 @@ mod launch_plan;
 mod layout_file;
 mod mount_sequence;
 mod picker;
+mod podman_service;
 mod profile;
 mod run;
 
@@ -36,6 +37,11 @@ pub(super) fn run(store: Store, args: Launch) -> Result<()> {
 /// Hooks saved in the sandbox's config, read before `sbl rm` deletes it.
 pub(super) fn saved_hooks(sandbox: &Sandbox) -> Result<Hooks> {
     config::load_hooks(sandbox)
+}
+
+/// Delete the images and volumes of the sandbox's Podman service, if it ever ran.
+pub(super) fn remove_containers(sandbox: &Sandbox) -> Result<()> {
+    podman_service::remove_storage(sandbox)
 }
 
 /// The Podman service shares the host network, so a sandbox without network could

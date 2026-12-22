@@ -50,7 +50,7 @@ flowchart TD
     Profile -->|auto.type| Policy
     Policy -->|mounts| Plan["LaunchPlan"]
     Extra -->|ordered mounts and exclusions| Plan
-    Profile -->|root, env, no_net, no_dbus, expose_layout, ch_dir, exec, hooks| Plan
+    Profile -->|root, env, no_net, no_dbus, expose_layout, containers, ch_dir, exec, hooks| Plan
     Argv["Program given at creation"] -->|replaces exec| Plan
 ```
 
@@ -64,8 +64,8 @@ Profiles accept a program string or an argument list. Saved `exec` and hook comm
 
 | Lifetime | Data | Used for |
 | --- | --- | --- |
-| Saved in `config.yaml` | `root`, `mounts`, `profile` (the plan's `extra`), `no_net`, `no_dbus`, `env`, `hooks`, and `expose_layout`, `ch_dir` and `exec` when set. `exec` holds the program given at creation, or else the profile's | Rebuild the same ordered mounts and settings on reopen |
-| Stored under the sandbox directory | `upper/` and `work/` | Keep overlay changes and OverlayFS working directories |
+| Saved in `config.yaml` | `root`, `mounts`, `profile` (the plan's `extra`), `no_net`, `no_dbus`, `env`, `hooks`, and `expose_layout`, `containers`, `ch_dir` and `exec` when set. `exec` holds the program given at creation, or else the profile's | Rebuild the same ordered mounts and settings on reopen |
+| Stored under the sandbox directory | `upper/` and `work/`, and `containers/` with `containers: true` | Keep overlay changes, OverlayFS working directories, and the Podman service's images, volumes and socket |
 | Recomputed each run | Command-line program, translated working directory, inherited environment, runtime sockets and available devices | Connect the saved plan to the current session |
 
 ## 3. Build and execute the Bubblewrap command
@@ -96,6 +96,35 @@ When Sable finds the program's PID on the status pipe, it starts the `post_launc
 Sable sets up `/proc` and `/dev`, then mounts tmpfs at `/tmp` and `/run` before adding session sockets. With `expose_layout`, [`layout_file::render`](../src/command/launch/layout_file.rs) describes every other assembled step, the hidden paths and the network, and Sable inserts that text right after the `/run` tmpfs as a read-only in-memory file at `/run/sable/layout`, named by `SANDBOX_LAYOUT`. Placing it there means no later mount can make its parent read-only and fail the launch. With `no_dbus`, it limits runtime sharing to Wayland and audio. It copies host SSH client drop-ins only when the root is `/`. Explicit mounts come last so a profile can cover a directory and then expose selected children.
 
 Sable applies saved environment overrides, then sets `SANDBOX` to the sandbox directory on the host and `SANDBOX_NAME` to the name from the command line. `no_net` requests a private network namespace. A saved `ch_dir` becomes `--chdir` as written. Otherwise, for a working directory inside the selected root, Sable translates the path relative to that root. If an explicit mount or exclusion covers the working directory, Sable omits `--chdir` so Bubblewrap can choose a fallback. A working directory outside the selected root maps to `/`. With no program on the command line, Sable runs the saved `exec`, then `$SHELL` or `/bin/sh`. A program given on reopen is not saved.
+
+### Podman service
+
+With `containers: true`, [`podman_service::start`](../src/command/launch/podman_service.rs) runs before the sandbox's Bubblewrap, and [`launch::run`](../src/command/launch/run.rs) drops the returned `Service` after the program exits, before it releases the lock and runs `post_stop`. The service is a second Bubblewrap sandbox, built from the same `Step`s and [`run::apply`](../src/command/launch/run.rs), but from an empty root, with an empty environment, and as root of a new user namespace (`--unshare-user --uid 0 --gid 0 --cap-add ALL`).
+
+```mermaid
+sequenceDiagram
+    participant Run as launch::run
+    participant Svc as podman_service
+    participant Bw as bwrap (service)
+    participant Map as newuidmap/newgidmap
+    participant Sb as bwrap (sandbox)
+    Run->>Svc: start
+    Svc->>Svc: Check tools, read ranges with getsubids
+    Svc->>Bw: Spawn with --info-fd and --userns-block-fd
+    Bw-->>Svc: Child PID, then wait
+    Svc->>Map: Map 0 to your ID, then your ranges
+    Svc->>Bw: Unblock
+    Bw->>Bw: Mount the root, run podman system service
+    Svc->>Svc: Wait until the socket accepts connections
+    Run->>Sb: Launch with the socket directory and CONTAINER_HOST
+    Sb-->>Run: Program exits
+    Run->>Svc: Drop the service
+    Svc->>Bw: podman stop --all, then SIGTERM, SIGKILL after 5 s
+```
+
+[`id_ranges::discover`](../src/utils/id_ranges.rs) reads the user's subordinate ranges with `getsubids`. [`Bwrap::spawn_with_id_maps`](../src/utils/bwrap.rs) passes `--userns-block-fd`, so Bubblewrap writes no ID map itself: it reports its child's PID on `--info-fd` and waits. Sable, on the host and without `no_new_privs`, runs `newuidmap` and `newgidmap`, which accept only the ranges listed in `/etc/subuid` and `/etc/subgid`, then writes the byte that lets Bubblewrap continue. Bubblewrap also continues at end of file, so Sable kills it instead when a map fails. The service runs in its own process group, so Ctrl-C at the terminal reaches only the sandbox.
+
+Podman reads `_CONTAINERS_USERNS_CONFIGURED` and `_CONTAINERS_ROOTLESS_UID/GID` and uses the namespace as is. A generated `storage.conf` keeps its images in the bound `containers/storage`. The sandbox gets the `containers/api` directory read-only at `/run/sable/containers`, right after the private `/run`, and the client variables. The stop command runs `podman --remote` on the host with its own `HOME` and `XDG_RUNTIME_DIR` under `containers/client`, so it never creates `$XDG_RUNTIME_DIR/libpod`, which later sandboxes would see read-only. Killing the outer `bwrap` makes `--die-with-parent` kill the namespace's init, and the kernel then kills every container. `sbl rm` first runs `rm -rf` on the storage in another mapped namespace, because its files belong to subordinate IDs.
 
 ### Stop signals
 

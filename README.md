@@ -136,7 +136,7 @@ The two optional isolation settings are top-level booleans. A profile can omit `
 - `no_net: true` creates a private network namespace.
 - `no_dbus: true` limits shared user runtime paths to Wayland and audio.
 
-See [Describe the sandbox to its program](#describe-the-sandbox-to-its-program) for `expose_layout`, a third top-level boolean.
+See [Describe the sandbox to its program](#describe-the-sandbox-to-its-program) for `expose_layout` and [Run containers](#run-containers) for `containers`, two more top-level booleans.
 
 Both settings default to `false` and are saved with the sandbox. Without a profile, Sable uses the same defaults. The environment variables `SANDBOX_NO_NET` and `SANDBOX_NO_DBUS` have no effect.
 
@@ -162,6 +162,27 @@ bind      /home/erebe/.cargo      /home/erebe/.cargo
 The file starts with a legend. Each line gives a type, the sandbox path and, where there is one, the host source, in the order Sable applies them, so a later line at or above a path replaces earlier ones. `hidden` lines list host paths left out of the sandbox, including the store, and `network` says whether the sandbox shares the host's network. Session mounts such as `/tmp`, runtime sockets and GPU devices are included. `ro-data` lines are read-only files whose content Sable supplies, such as the empty `/etc/subuid` and `/etc/subgid`.
 
 The setting defaults to `false` and is saved with the sandbox. The file reveals host paths, such as overlay sources and the store, to the sandboxed program.
+
+### Run containers
+
+With `containers: true`, each launch starts a private Podman service for the sandbox, so its tests can start services such as Postgres. The sandbox gets the service's API socket at `/run/sable/containers/podman.sock`, and `CONTAINER_HOST` and `DOCKER_HOST` point to it, so `podman`, the Docker CLI and testcontainers use it without configuration.
+
+```yaml
+match_name: '^dev-[0-9]+$'
+containers: true
+```
+
+```sh
+sbl dev-42 sh -c 'podman run -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=test postgres:17-alpine && cargo test'
+```
+
+The service runs outside the sandbox, in its own Bubblewrap sandbox, as root of a user namespace that Sable maps with your subordinate ID ranges. Sable writes the maps from the host with `newuidmap` and `newgidmap`, which `no_new_privs` disables inside a sandbox. Container users such as Postgres's UID 70 therefore exist, and appear on the host in your range, for example UID 100069. Podman running inside the sandbox itself only gets your own ID, so images that switch users fail there.
+
+The service starts from an empty root that holds only `/usr`, `/etc` and `/sys` read-only, private `/proc`, `/dev`, `/tmp` and `/run`, the DNS resolver directory, `/dev/net/tun` and the sandbox's own container storage. **Containers cannot bind-mount host paths**: your home, the store and the sandbox's files do not exist for the service, so `-v ~/data:/data` fails. Use named volumes, or copy files in with `podman cp`. The service has its own PID, IPC and hostname namespaces, and its capabilities only count inside namespaces it owns, so options such as `--privileged` or `--pid=host` reach only the service.
+
+The service shares the host's network, like a sandbox without `no_net`, so pulls work and published ports are reachable from the sandbox at `127.0.0.1`. Publish with `-p 127.0.0.1:PORT:PORT`: a bare `-p PORT:PORT` listens on every interface of the host. A container started with `--network=host` shares the host's network. Containers get no CPU or memory limits. `containers` together with `no_net` is rejected.
+
+Images and volumes persist in `$SANDBOX_ROOT/NAME/containers/` between launches and are deleted with the sandbox. When the program exits, Sable stops the containers (`podman stop --all`, 10 seconds each), then the service, which ends every process left in its namespace. The service's output goes to `containers/service.log`. It needs `podman`, and `newuidmap`, `newgidmap` and `getsubids` from shadow, on the host, and ranges for your user in `/etc/subuid` and `/etc/subgid`. A missing tool or range stops the launch. Like the other settings, `containers` is saved with the sandbox and defaults to `false`.
 
 ### Starting program and directory
 
@@ -368,7 +389,7 @@ Expansion happens in place, in program order. Missing directories are skipped. T
 
 The store defaults to `/workspaces`. Set `SANDBOX_ROOT` to change it, for example to `/var/tmp/sandboxes-$UID`. Pass `--sandbox-root DIR` to override it for one invocation. Use a dedicated private directory owned by your user (mode 0700). Root may also use another user's store, so `sudo sbl` reaches that user's sandboxes; it then runs their `config.yaml` hooks and merges their upper layer as root. The launcher creates missing directories when starting a named sandbox. The backing filesystem must support OverlayFS upper layers. The store should be outside your working tree and any shared runtime directories.
 
-With the default store, `sbl demo` sets `SANDBOX=/workspaces/demo` and `SANDBOX_NAME=demo`. Under the host path, `upper/` mirrors saved changes and deletion markers. The kernel manages `work/`. The `.created` timestamp records creation or the last successful full merge. Both implementations use `.lock` for coordination.
+With the default store, `sbl demo` sets `SANDBOX=/workspaces/demo` and `SANDBOX_NAME=demo`. Under the host path, `upper/` mirrors saved changes and deletion markers. The kernel manages `work/`. With `containers: true`, `containers/` holds the Podman service's images, volumes and socket. `sbl rm` deletes its files from a mapped namespace, because they belong to your subordinate IDs. The `.created` timestamp records creation or the last successful full merge. Both implementations use `.lock` for coordination.
 
 - Sable automatically adds the active store (`/workspaces` by default) to the sandbox's hidden paths. Use `layout.hide.src` for additional paths such as `/boot`, `/mnt` or `/srv`.
 - The launcher splits directories around nested mounts and the store. Entries created directly in reconstructed directories such as `/` are temporary. Small standalone files there are copied into RAM. Large ones and unsupported filesystems are mounted read-only.

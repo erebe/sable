@@ -6,6 +6,7 @@ use std::os::unix::process::ExitStatusExt;
 use super::{
     launch_plan::LaunchPlan,
     mount_sequence::{self, HostSession, Identity, Step},
+    podman_service,
 };
 use crate::{
     cli::Launch,
@@ -17,9 +18,16 @@ use crate::{
 pub fn run(store: Store, args: Launch) -> Result<()> {
     let (sandbox, plan) = LaunchPlan::prepare_sandbox(&store, &args)?;
     let session = HostSession::probe(args.runtime_dir, &plan, &store.root)?;
+    // The service lives exactly as long as this launch: it starts before the sandbox
+    // and stops, with every container, once the program has exited.
+    let service = plan
+        .containers
+        .then(|| podman_service::start(&sandbox))
+        .transpose()?;
     let identity = Identity {
         dir: sandbox.path(),
         name: &args.name,
+        containers_api: service.as_ref().map(podman_service::Service::api_dir),
     };
     let steps = mount_sequence::assemble(&plan, &session, &identity)?;
     let mut bwrap = Bwrap::new();
@@ -36,6 +44,9 @@ pub fn run(store: Store, args: Launch) -> Result<()> {
             hooks::spawn(commands, target, Event::Launched { pid })
         })?
     };
+    // Stop the containers before releasing the lock, so the next launch starts
+    // a new service on storage that no one else uses.
+    drop(service);
     // Let a hook call sbl on this sandbox, for example to merge its changes.
     drop(sandbox);
     if let Some(thread) = post_launch.flatten() {
@@ -54,7 +65,7 @@ pub fn run(store: Store, args: Launch) -> Result<()> {
 
 /// The Bubblewrap adapter: the only place a step touches the host, by preparing
 /// overlay layers or opening a file to copy.
-fn apply(bwrap: &mut Bwrap, sandbox: &Sandbox, step: Step) -> Result<()> {
+pub(super) fn apply(bwrap: &mut Bwrap, sandbox: &Sandbox, step: Step) -> Result<()> {
     match step {
         Step::SetEnv { key, value } => bwrap.set_env(&key, value),
         Step::ProcAndDev => bwrap.proc_and_dev(),

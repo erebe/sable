@@ -1,23 +1,24 @@
 //! Translate sandbox operations to ordered Bubblewrap arguments and run the child.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use rustix::{
     fs::{MemfdFlags, memfd_create},
     io::{FdFlags, fcntl_setfd},
 };
+use serde::Deserialize;
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    io,
+    io::{self, PipeReader, Read, Write},
     os::{
-        fd::{AsFd, AsRawFd},
-        unix::fs::FileExt,
+        fd::{AsFd, AsRawFd, BorrowedFd},
+        unix::{fs::FileExt, process::CommandExt},
     },
     path::Path,
-    process::{Command, ExitStatus},
+    process::{Child, Command, ExitStatus, Stdio},
 };
 
-use super::stop_signals::StopSignals;
+use super::{id_ranges::IdRanges, stop_signals::StopSignals};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bind {
@@ -49,12 +50,32 @@ impl Bwrap {
         }
     }
 
+    /// Run as root of a new user namespace, with every capability inside it. The
+    /// capabilities only count for namespaces that this user namespace owns.
+    pub fn unshare_user_as_root(&mut self) {
+        self.command.args([
+            "--unshare-user",
+            "--uid",
+            "0",
+            "--gid",
+            "0",
+            "--cap-add",
+            "ALL",
+        ]);
+    }
+
     pub fn unshare_network(&mut self) {
         self.command.arg("--unshare-net");
     }
 
     pub fn chdir(&mut self, path: &Path) {
         self.command.arg("--chdir").arg(path);
+    }
+
+    /// Start the program with an empty environment. Bubblewrap applies environment
+    /// options while parsing, so call this before any `set_env`.
+    pub fn clear_env(&mut self) {
+        self.command.arg("--clearenv");
     }
 
     pub fn set_env(&mut self, key: &str, value: impl AsRef<OsStr>) {
@@ -143,16 +164,7 @@ impl Bwrap {
         let signals = StopSignals::catch()?;
         // Bubblewrap reports the PID of the sandbox's init here, which leads to the program.
         let (status, status_writer) = io::pipe().context("creating the bwrap status pipe")?;
-        // Only the copied files and the status pipe need to survive exec. The launcher
-        // owns the lock.
-        for fd in self
-            .files
-            .iter()
-            .map(AsFd::as_fd)
-            .chain([status_writer.as_fd()])
-        {
-            fcntl_setfd(fd, FdFlags::empty()).context("passing file to bwrap")?;
-        }
+        self.pass_to_child([status_writer.as_fd()])?;
         let mut child = self
             .command
             .arg("--json-status-fd")
@@ -170,6 +182,104 @@ impl Bwrap {
         let started = forwarder.finish();
         Ok((status?, started))
     }
+
+    /// Start the program in a user namespace whose ID maps `newuidmap` and `newgidmap`
+    /// write from the host, where `no_new_privs` does not disable them. Bubblewrap
+    /// creates the namespaces, reports its child's PID on `--info-fd`, then waits on
+    /// `--userns-block-fd` until the maps are in place. The program runs in its own
+    /// process group, so signals typed at the terminal reach only the sandbox.
+    pub fn spawn_with_id_maps(
+        mut self,
+        argv: Vec<OsString>,
+        ranges: &IdRanges,
+        output: File,
+    ) -> Result<Child> {
+        let (mut info, info_writer) = io::pipe().context("creating the bwrap info pipe")?;
+        let (block_reader, mut block) = io::pipe().context("creating the bwrap block pipe")?;
+        self.pass_to_child([info_writer.as_fd(), block_reader.as_fd()])?;
+        let mut child = self
+            .command
+            .arg("--info-fd")
+            .arg(info_writer.as_raw_fd().to_string())
+            .arg("--userns-block-fd")
+            .arg(block_reader.as_raw_fd().to_string())
+            .arg("--")
+            .args(argv)
+            .stdin(Stdio::null())
+            .stdout(output.try_clone().context("duplicating the log file")?)
+            .stderr(output)
+            .process_group(0)
+            .spawn()
+            .context("executing bwrap")?;
+        // Bubblewrap closes its info descriptor before blocking, so end of file follows
+        // the PID once sbl drops its own copy.
+        drop((info_writer, block_reader));
+        drop(self.files);
+        // Any byte, or end of file, lets Bubblewrap continue. Kill it instead unless
+        // both maps are written, so the program never runs with a partial map.
+        let mapped = read_child_pid(&mut info)
+            .and_then(|pid| write_id_maps(pid, ranges))
+            .and_then(|()| block.write_all(b"1").context("unblocking bwrap"));
+        if let Err(error) = mapped {
+            // The child may already have exited, which is what the error reports.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Ok(child)
+    }
+
+    /// Keep the copied files and `extra` open across exec, for Bubblewrap to read.
+    /// Every other descriptor of sbl, such as the sandbox lock, stays private.
+    fn pass_to_child<const N: usize>(&self, extra: [BorrowedFd<'_>; N]) -> Result<()> {
+        for fd in extra.into_iter().chain(self.files.iter().map(AsFd::as_fd)) {
+            fcntl_setfd(fd, FdFlags::empty()).context("passing file to bwrap")?;
+        }
+        Ok(())
+    }
+}
+
+/// What Bubblewrap writes to `--info-fd` once it has created the namespaces.
+#[derive(Deserialize)]
+struct Info {
+    /// The child in the new namespaces, as seen from the host.
+    #[serde(rename = "child-pid")]
+    child_pid: u32,
+}
+
+fn read_child_pid(info: &mut PipeReader) -> Result<u32> {
+    let mut text = String::new();
+    info.read_to_string(&mut text)
+        .context("reading the bwrap info")?;
+    ensure!(
+        !text.trim().is_empty(),
+        "bwrap exited before creating the namespaces"
+    );
+    // JSON is YAML, so the config parser reads it.
+    let info: Info = serde_saphyr::from_str(&text)
+        .with_context(|| format!("parsing the bwrap info {}", text.trim()))?;
+    Ok(info.child_pid)
+}
+
+fn write_id_maps(pid: u32, ranges: &IdRanges) -> Result<()> {
+    for (tool, map) in [
+        ("newuidmap", ranges.uid_map()),
+        ("newgidmap", ranges.gid_map()),
+    ] {
+        let output = Command::new(tool)
+            .arg(pid.to_string())
+            .args(&map)
+            .output()
+            .with_context(|| format!("running {tool}, from shadow"))?;
+        ensure!(
+            output.status.success(),
+            "{tool} {pid} {} failed ({}): {}",
+            map.join(OsStr::new(" ")).to_string_lossy(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -204,6 +314,56 @@ mod tests {
                 "/data/shared",
             ]
         );
+    }
+
+    #[test]
+    fn root_in_a_new_user_namespace_gets_every_capability_there() {
+        let mut bwrap = Bwrap::new();
+        let start = bwrap.command.get_args().len();
+        bwrap.unshare_user_as_root();
+        let args = bwrap.command.get_args().skip(start).collect::<Vec<_>>();
+        assert_eq!(
+            args,
+            [
+                "--unshare-user",
+                "--uid",
+                "0",
+                "--gid",
+                "0",
+                "--cap-add",
+                "ALL"
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires Bubblewrap, newuidmap, newgidmap and subordinate IDs for $USER"]
+    fn the_namespace_maps_root_and_the_subordinate_ranges() -> Result<()> {
+        use crate::utils::id_ranges;
+        use std::io::{Seek, SeekFrom};
+
+        let ranges = id_ranges::discover(&std::env::var("USER")?)?;
+        let mut bwrap = Bwrap::new();
+        bwrap.unshare_user_as_root();
+        bwrap.bind_to(Bind::ReadOnly, Path::new("/"), Path::new("/"));
+        bwrap.proc_and_dev();
+        let mut output = tempfile::tempfile()?;
+        let mut child = bwrap.spawn_with_id_maps(
+            vec!["cat".into(), "/proc/self/uid_map".into()],
+            &ranges,
+            output.try_clone()?,
+        )?;
+        assert!(child.wait()?.success());
+        let mut map = String::new();
+        output.seek(SeekFrom::Start(0))?;
+        output.read_to_string(&mut map)?;
+        let lines: Vec<Vec<&str>> = map
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        assert_eq!(lines[0], ["0", &ranges.uid().to_string(), "1"], "{map}");
+        assert!(lines.len() > 1, "{map}");
+        Ok(())
     }
 
     #[test]

@@ -20,6 +20,7 @@ const WORK: &str = "work";
 const LOCK: &str = ".lock";
 const CREATED: &str = ".created";
 const CONFIG: &str = "config.yaml";
+const CONTAINERS: &str = "containers";
 
 pub struct Store {
     pub root: PathBuf,
@@ -300,6 +301,12 @@ impl Sandbox {
     /// The saved launch plan. Its format belongs to the launch command.
     pub fn config_file(&self) -> PathBuf {
         self.path.join(CONFIG)
+    }
+
+    /// The private Podman service's state: images, volumes and its API socket.
+    /// Its layout belongs to the launch command.
+    pub fn containers_dir(&self) -> PathBuf {
+        self.path.join(CONTAINERS)
     }
 
     /// Host paths modified after this time conflict with a merge: the sandbox's

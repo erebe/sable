@@ -11,7 +11,7 @@ use std::{
     path::{self, Path, PathBuf},
 };
 
-use super::{launch_plan::LaunchPlan, layout_file};
+use super::{launch_plan::LaunchPlan, layout_file, podman_service};
 use crate::command::argv::Argv;
 use crate::utils::{
     bwrap::Bind,
@@ -66,7 +66,7 @@ impl HostSession {
 
 /// One Bubblewrap operation, in the order it must be applied. Host paths are
 /// resolved; the adapter only prepares overlay layers and opens copied files.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     SetEnv {
         key: String,
@@ -111,6 +111,9 @@ pub(super) struct Identity<'a> {
     /// The sandbox directory on the host, exported as `SANDBOX`.
     pub dir: &'a Path,
     pub name: &'a str,
+    /// The host directory holding the API socket of the sandbox's Podman service,
+    /// when one runs.
+    pub containers_api: Option<&'a Path>,
 }
 
 pub(super) fn assemble(
@@ -143,6 +146,26 @@ pub(super) fn assemble(
         });
     }
     let private_run_mounted = steps.len();
+    if let Some(api) = sandbox.containers_api {
+        // Read-only, so the program can use the socket but not replace it.
+        steps.push(bind(
+            Bind::ReadOnly,
+            api,
+            Path::new(podman_service::SOCKET_DIR),
+        ));
+        let url = format!(
+            "unix://{}/{}",
+            podman_service::SOCKET_DIR,
+            podman_service::SOCKET
+        );
+        // podman --remote reads the first, the Docker CLI and testcontainers the second.
+        for key in ["CONTAINER_HOST", "DOCKER_HOST"] {
+            steps.push(Step::SetEnv {
+                key: key.into(),
+                value: url.clone().into(),
+            });
+        }
+    }
 
     let hidden = |path: &Path| plan.extra.excludes(path);
     if !hidden(Path::new("/sys")) {
@@ -355,6 +378,7 @@ mod tests {
         Identity {
             dir: Path::new("/store/demo"),
             name: "demo",
+            containers_api: None,
         }
     }
 
@@ -484,6 +508,45 @@ mod tests {
         assert_eq!(
             *data,
             layout_file::render("demo", &["/store".into()], &without)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_podman_socket_follows_the_private_run_with_its_client_variables() -> Result<()> {
+        let plan = plan("/", Vec::new(), Layout::default());
+        let session = session(Vec::new());
+        let without = assemble(&plan, &session, &sandbox())?;
+        let with_service = Identity {
+            containers_api: Some(Path::new("/store/demo/containers/api")),
+            ..sandbox()
+        };
+        let mut with = assemble(&plan, &session, &with_service)?;
+
+        let run = with
+            .iter()
+            .position(|step| mounted_paths(std::slice::from_ref(step)) == [Path::new("/run")])
+            .expect("the private /run is always mounted");
+        let added: Vec<Step> = with.drain(run + 1..run + 4).collect();
+        assert_eq!(with, without, "nothing else changes");
+        let url = "unix:///run/sable/containers/podman.sock";
+        assert_eq!(
+            added,
+            [
+                bind(
+                    Bind::ReadOnly,
+                    Path::new("/store/demo/containers/api"),
+                    Path::new("/run/sable/containers")
+                ),
+                Step::SetEnv {
+                    key: "CONTAINER_HOST".into(),
+                    value: url.into()
+                },
+                Step::SetEnv {
+                    key: "DOCKER_HOST".into(),
+                    value: url.into()
+                },
+            ]
         );
         Ok(())
     }

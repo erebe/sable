@@ -56,6 +56,8 @@ fn remove(store: &Store, name: String) -> Result<()> {
         .inspect_err(|error| eprintln!("Not running the post_delete hook: {error:#}"))
         .map(|hooks| hooks.post_delete)
         .unwrap_or_default();
+    // Container layers belong to subordinate IDs, which a plain removal cannot delete.
+    launch::remove_containers(&sandbox)?;
     sandbox.remove()?;
     drop(sandbox);
     hooks::run(&commands, &Target::new(store, name), Event::Deleted);

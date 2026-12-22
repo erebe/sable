@@ -824,6 +824,41 @@ fn containers_without_network_are_rejected_before_creating_a_sandbox() {
 }
 
 #[test]
+#[ignore = "requires Bubblewrap, OverlayFS, Podman, newuidmap and subordinate IDs"]
+fn the_podman_service_maps_subordinate_ids_and_stops_with_the_sandbox() {
+    let f = Fixture::new();
+    let profile = f.dir.path().join("containers.yaml");
+    fs::write(&profile, "match_name: '.*'\ncontainers: true\n").unwrap();
+    let check = r#"
+        test "$CONTAINER_HOST" = unix:///run/sable/containers/podman.sock
+        test "$DOCKER_HOST" = "$CONTAINER_HOST"
+        ! touch /run/sable/containers/x 2>/dev/null
+        podman --remote info --format '{{range .Host.IDMappings.UIDMap}}{{.ContainerID}} {{end}}'
+    "#;
+    let mappings = f.ok(&["demo", "-p", profile.to_str().unwrap(), "sh", "-ec", check]);
+    // Root, then the subordinate range: more than the single ID of an unmapped namespace.
+    assert!(mappings.split_whitespace().count() > 1, "{mappings}");
+
+    // The service and its containers end with the launch.
+    let containers = f.store.join("demo/containers");
+    let left = Command::new("pgrep")
+        .arg("-f")
+        .arg(&containers)
+        .output()
+        .unwrap();
+    assert!(
+        left.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&left.stdout)
+    );
+
+    // A reopen starts a new service on the same storage.
+    f.ok(&["demo", "podman", "--remote", "info"]);
+    f.ok(&["rm", "demo"]);
+    assert!(!containers.exists());
+}
+
+#[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn subid_files_appear_empty_and_read_only_without_changing_the_overlay() {
     let f = Fixture::new();
