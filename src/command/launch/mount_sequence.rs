@@ -17,7 +17,7 @@ use crate::utils::{
     bwrap::Bind,
     dns_resolver, gpu,
     mounts::{Entry, EntryKind, Layout},
-    ssh_config, xdg_runtime_dir,
+    ssh_config, subids, xdg_runtime_dir,
 };
 
 /// Discovered files up to this size are copied in rather than bound.
@@ -32,6 +32,8 @@ pub(super) struct HostSession {
     pub gpu: Option<PathBuf>,
     /// The systemd-resolved runtime directory, hidden by the private /run.
     pub dns: Option<PathBuf>,
+    /// Subordinate ID files present in the sandbox root, masked with empty files.
+    pub subids: Vec<PathBuf>,
     /// The host working directory to translate, unless the plan names its own.
     pub cwd: Option<PathBuf>,
 }
@@ -56,6 +58,7 @@ impl HostSession {
             layout,
             gpu: gpu::discover(),
             dns: dns_resolver::discover(),
+            subids: subids::discover(&plan.root),
             cwd,
         })
     }
@@ -156,6 +159,17 @@ pub(super) fn assemble(
     // The private /run hides both the resolv.conf symlink target and the nss-resolve socket.
     if let Some(path) = session.dns.as_deref().filter(|path| !hidden(path)) {
         steps.push(read_only(path));
+    }
+    // no_new_privs disables the setuid newuidmap and newgidmap, so listing no
+    // ranges lets tools fall back to a single ID mapping. Before profile
+    // mounts, so an explicit mount of either file restores it.
+    for path in &session.subids {
+        if !hidden(&plan.root.join(path.strip_prefix("/")?)) {
+            steps.push(Step::ReadOnlyData {
+                data: String::new(),
+                dst: path.clone(),
+            });
+        }
     }
     // Profile mounts come last so a parent tmpfs can hide default mounts
     // and later entries can selectively restore host paths inside it.
@@ -331,6 +345,7 @@ mod tests {
             },
             gpu: Some("/dev/dri".into()),
             dns: Some("/run/systemd/resolve".into()),
+            subids: vec!["/etc/subuid".into(), "/etc/subgid".into()],
             cwd: None,
         }
     }
@@ -342,14 +357,22 @@ mod tests {
         }
     }
 
+    fn empty_file(path: &str) -> Step {
+        Step::ReadOnlyData {
+            data: String::new(),
+            dst: path.into(),
+        }
+    }
+
     fn mounted_paths(steps: &[Step]) -> Vec<&Path> {
         steps
             .iter()
             .filter_map(|step| match step {
                 Step::Tmpfs { path, .. } | Step::Dir(path) => Some(path),
-                Step::Bind { dst, .. } | Step::CopyFile { dst, .. } | Step::Overlay { dst, .. } => {
-                    Some(dst)
-                }
+                Step::Bind { dst, .. }
+                | Step::CopyFile { dst, .. }
+                | Step::Overlay { dst, .. }
+                | Step::ReadOnlyData { dst, .. } => Some(dst),
                 Step::Symlink { link, .. } => Some(link),
                 _ => None,
             })
@@ -405,6 +428,8 @@ mod tests {
                 tmpfs("/run/user/1000", Some(0o700)),
                 bind(Bind::Device, Path::new("/dev/dri"), Path::new("/dev/dri")),
                 read_only("/run/systemd/resolve"),
+                empty_file("/etc/subuid"),
+                empty_file("/etc/subgid"),
                 tmpfs("/home/ada", None),
                 Step::Overlay {
                     src: "/home/ada/src/app".into(),
@@ -497,6 +522,40 @@ mod tests {
     }
 
     #[test]
+    fn subid_files_are_masked_unless_hidden_and_extra_mounts_win() -> Result<()> {
+        let restored = || {
+            entry(
+                "/etc/subuid",
+                EntryKind::ReadOnlyBind {
+                    src: "/rootfs/etc/subuid".into(),
+                },
+            )
+        };
+        let plan = plan(
+            "/rootfs",
+            Vec::new(),
+            Layout {
+                entries: vec![restored()],
+                excluded_roots: vec!["/rootfs/etc/subgid".into()],
+            },
+        );
+        let session = session(Vec::new());
+        let steps = assemble(&plan, &session, &sandbox())?;
+        let position = |step: &Step| steps.iter().position(|s| s == step);
+        let mask = position(&empty_file("/etc/subuid")).expect("/etc/subuid is masked");
+        let dns = position(&read_only("/run/systemd/resolve")).expect("DNS is mounted");
+        let explicit = position(&entry_step(&restored(), Path::new("/"))?)
+            .expect("the explicit mount is applied");
+        assert!(dns < mask && mask < explicit, "{steps:?}");
+        assert_eq!(
+            position(&empty_file("/etc/subgid")),
+            None,
+            "hidden host file"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn discovered_entries_map_under_the_root_while_explicit_sources_stay_host_paths() -> Result<()>
     {
         let plan = plan(
@@ -525,7 +584,7 @@ mod tests {
             },
         );
         let mut session = session(Vec::new());
-        (session.gpu, session.dns) = (None, None);
+        (session.gpu, session.dns, session.subids) = (None, None, Vec::new());
         let steps = assemble(&plan, &session, &sandbox())?;
         let mounts = steps
             .iter()

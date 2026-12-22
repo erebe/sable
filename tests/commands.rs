@@ -810,6 +810,61 @@ layout:
 }
 
 #[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn subid_files_appear_empty_and_read_only_without_changing_the_overlay() {
+    let f = Fixture::new();
+    let etc = f.host.join("etc");
+    fs::create_dir(&etc).unwrap();
+    for file in ["subuid", "subgid"] {
+        fs::write(etc.join(file), "ada:100000:65536\n").unwrap();
+    }
+    let tools = ["/bin", "/lib", "/lib64", "/usr"]
+        .into_iter()
+        .filter(|path| std::path::Path::new(path).exists())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let profile = f.dir.path().join("subids.yaml");
+    fs::write(
+        &profile,
+        format!(
+            "match_name: '.*'
+layout:
+  auto:
+    root: '{}'
+    type: overlay
+  extra:
+    - type: ro-bind
+      src: [{tools}]
+",
+            f.host.display()
+        ),
+    )
+    .unwrap();
+    let check = r#"
+        for file in /etc/subuid /etc/subgid; do
+            test -f "$file"
+            test ! -s "$file"
+            if printf x 2>/dev/null >"$file"; then exit 1; fi
+        done
+    "#;
+    f.ok(&[
+        "demo",
+        "-p",
+        profile.to_str().unwrap(),
+        "/bin/sh",
+        "-ec",
+        check,
+    ]);
+    f.ok(&["demo", "/bin/sh", "-ec", check]);
+    let diff = f.ok(&["diff", "demo"]);
+    assert!(!diff.contains("/etc/sub"), "{diff}");
+    assert_eq!(
+        fs::read_to_string(etc.join("subuid")).unwrap(),
+        "ada:100000:65536\n"
+    );
+}
+
+#[test]
 #[ignore = "requires an overlay-compatible filesystem outside /tmp"]
 fn automatic_bind_rejects_copying_a_file_onto_itself() {
     let f = Fixture::new();

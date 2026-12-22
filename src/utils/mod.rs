@@ -8,5 +8,6 @@ pub mod lock_holders;
 pub mod mounts;
 pub mod ssh_config;
 pub mod stop_signals;
+pub mod subids;
 pub mod xdg_dirs;
 pub mod xdg_runtime_dir;

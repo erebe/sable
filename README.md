@@ -159,7 +159,7 @@ overlay   /home/erebe/work/sable  /home/erebe/progs/sable
 bind      /home/erebe/.cargo      /home/erebe/.cargo
 ```
 
-The file starts with a legend. Each line gives a type, the sandbox path and, where there is one, the host source, in the order Sable applies them, so a later line at or above a path replaces earlier ones. `hidden` lines list host paths left out of the sandbox, including the store, and `network` says whether the sandbox shares the host's network. Session mounts such as `/tmp`, runtime sockets and GPU devices are included.
+The file starts with a legend. Each line gives a type, the sandbox path and, where there is one, the host source, in the order Sable applies them, so a later line at or above a path replaces earlier ones. `hidden` lines list host paths left out of the sandbox, including the store, and `network` says whether the sandbox shares the host's network. Session mounts such as `/tmp`, runtime sockets and GPU devices are included. `ro-data` lines are read-only files whose content Sable supplies, such as the empty `/etc/subuid` and `/etc/subgid`.
 
 The setting defaults to `false` and is saved with the sandbox. The file reveals host paths, such as overlay sources and the store, to the sandboxed program.
 
@@ -272,7 +272,7 @@ sbl diff demo -f /home/erebe/toto
 
 The first launch saves the discovered filesystem layout and the resolved profile in `$SANDBOX_ROOT/NAME/config.yaml`. This includes the mount order, XDG paths, picker selections and their destinations. Later launches reuse those mounts and overlay changes even if the original profile changes or disappears. Passing `-p` again prints a notice and leaves the saved layout unchanged. To change the explicit mounts, use [`sbl layout`](#change-the-mounts-of-a-sandbox). Use a new name for a different automatic layout.
 
-Each launch starts a new process. Temporary filesystems start empty. The launcher refreshes desktop sockets, GPU access, DNS and OpenSSH configuration for the current session. If a mount hides your working directory, Bubblewrap chooses a fallback directory. A missing required source or unreadable layout stops the launch.
+Each launch starts a new process. Temporary filesystems start empty. The launcher refreshes desktop sockets, GPU access, DNS and OpenSSH configuration for the current session. It also covers `/etc/subuid` and `/etc/subgid`, when the sandbox root has them, with empty read-only files: Bubblewrap's `no_new_privs` stops the setuid `newuidmap` and `newgidmap` from working, and with no ranges listed, tools such as rootless Podman map only your own ID instead of failing. An explicit mount of either file in `layout.extra` restores it, and `layout.hide.src` leaves it out. If a mount hides your working directory, Bubblewrap chooses a fallback directory. A missing required source or unreadable layout stops the launch.
 
 During development, the `config.yaml` format may change. If a saved layout is incompatible, use a new sandbox name.
 
@@ -372,7 +372,7 @@ With the default store, `sbl demo` sets `SANDBOX=/workspaces/demo` and `SANDBOX_
 
 - Sable automatically adds the active store (`/workspaces` by default) to the sandbox's hidden paths. Use `layout.hide.src` for additional paths such as `/boot`, `/mnt` or `/srv`.
 - The launcher splits directories around nested mounts and the store. Entries created directly in reconstructed directories such as `/` are temporary. Small standalone files there are copied into RAM. Large ones and unsupported filesystems are mounted read-only.
-- `/tmp` and `/run` are temporary, with selected runtime mounts for desktop applications. OpenSSH configuration drop-ins under `/etc/ssh/ssh_config.d` are temporary copies.
+- `/tmp` and `/run` are temporary, with selected runtime mounts for desktop applications. OpenSSH configuration drop-ins under `/etc/ssh/ssh_config.d` are temporary copies. `/etc/subuid` and `/etc/subgid` appear empty and read-only.
 - Each run gets a private, writable `$XDG_RUNTIME_DIR` (mode `0700`). The launcher mounts existing top-level host entries read-only at startup, except for `dconf` and JetBrains paths `air-ahp-*` and `jb.station.ij.*`. New top-level entries stay local to the session that creates them. Desktop applications can still change host settings through the session bus when it is shared.
 
 **Use this for filesystem experiments with trusted commands.** Programs can still read your home directory, including SSH keys, and inherit environment variables. Host sockets, the network and GPU devices may be available. A read-only socket mount still permits communication.
