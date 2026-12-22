@@ -117,6 +117,11 @@ pub enum Command {
     Remove {
         #[arg(value_parser = name)]
         name: String,
+        /// Stop the sandbox first if it runs: a detached one as 'sbl stop' does, and one
+        /// held by a launch in a terminal, a merge or a removal with SIGTERM. Waits up to
+        /// 15 s for it to stop; a sandbox that does not stop is not deleted.
+        #[arg(short, long)]
+        force: bool,
     },
     /// Stop a sandbox started with 'launch -d'
     Stop {

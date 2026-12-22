@@ -23,7 +23,7 @@ pub fn run(cli: Cli) -> Result<()> {
     match cli.command()? {
         Command::Launch(args) => launch::run(store, args),
         Command::List { plain } => list::run(&store, plain),
-        Command::Remove { name } => remove(&store, name),
+        Command::Remove { name, force } => remove(&store, name, force),
         Command::Layout(command) => layout::run(&store, command),
         Command::Diff(selection) => diff::run(&store, selection),
         Command::Merge {
@@ -49,7 +49,10 @@ pub fn run(cli: Cli) -> Result<()> {
     }
 }
 
-fn remove(store: &Store, name: String) -> Result<()> {
+fn remove(store: &Store, name: String, force: bool) -> Result<()> {
+    if force {
+        stop::stop(store, &name, systemd_service::stop)?;
+    }
     let sandbox = store.open(&name, Mode::Modify)?;
     // Removing the sandbox deletes its config, so read the hook first. A damaged
     // config must not prevent removing the sandbox.

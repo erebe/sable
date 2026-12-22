@@ -141,6 +141,32 @@ fn list_and_remove_aliases_are_visible_and_work() {
 }
 
 #[test]
+fn force_removal_stops_a_running_sandbox_first() -> std::io::Result<()> {
+    let f = Fixture::new();
+    f.populate();
+    // Stands for a launch in a terminal: it holds the lock and exits on SIGTERM.
+    let mut holder = Command::new("flock")
+        .arg(f.store.join("demo/.lock"))
+        .args(["sh", "-c", "echo ready; exec sleep 60"])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut ready = String::new();
+    BufReader::new(holder.stdout.take().unwrap()).read_line(&mut ready)?;
+    assert_eq!(ready, "ready\n");
+    assert!(f.err(&["rm", "demo"]).contains("busy"));
+    assert_eq!(f.ok(&["list"]), "demo\n");
+    f.ok(&["rm", "-f", "demo"]);
+    assert_eq!(f.ok(&["list"]), "");
+    assert!(!holder.wait()?.success());
+    // A stopped sandbox is deleted at once.
+    let f = Fixture::new();
+    f.populate();
+    f.ok(&["rm", "--force", "demo"]);
+    assert_eq!(f.ok(&["list"]), "");
+    Ok(())
+}
+
+#[test]
 fn piped_and_plain_lists_print_one_name_per_line() {
     let f = Fixture::new();
     assert_eq!(f.ok(&["list", "--plain"]), "");

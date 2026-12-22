@@ -25,7 +25,7 @@ pub(super) enum Action {
     Stop,
     /// Stop the sandbox, then start its saved program as a user service.
     Restart,
-    /// Stop the sandbox if it runs, then delete it and its saved changes like 'sbl rm NAME'.
+    /// Delete the sandbox and its saved changes like 'sbl rm -f NAME', stopping it first.
     Delete,
 }
 
@@ -83,7 +83,7 @@ impl Action {
             Self::Start => sbl(store, &["launch", "--detach"], name),
             Self::Stop => stop(store, name),
             Self::Restart => restart(store, name),
-            Self::Delete => stop(store, name).and_then(|()| sbl(store, &["remove"], name)),
+            Self::Delete => sbl(store, &["remove", "--force"], name),
         };
         match result {
             Ok(()) => {
