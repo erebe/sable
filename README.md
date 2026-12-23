@@ -158,9 +158,18 @@ Both settings default to `false` and are saved with the sandbox. Without a profi
 
 The optional `env` mapping sets environment variables for the sandboxed program. Values are literal, so `$HOME` stays unexpanded. Use `KEY: ""` for an empty value. Sable always sets `SANDBOX` to the host path and `SANDBOX_NAME` to the sandbox name, overriding any profile values for these keys.
 
-The optional `inherit_env` list adds host variables to the ones every sandbox inherits, for example `inherit_env: [GOPATH, EDITOR]`. Names must be valid shell names. Variables that systemd sets for each service, such as `NOTIFY_SOCKET`, are refused.
+The sandboxed program starts from an empty environment. On each launch it inherits only these variables from the caller, when they are set:
 
-On each launch, saved assignments override the caller's environment. In both modes Sable forwards only variables with valid shell names and UTF-8 values, excluding systemd variables such as `NOTIFY_SOCKET`. It passes names, not values, on the `systemd-run` command line. **Avoid secrets in `env`** because Sable stores these values in plain text in `config.yaml` and passes them as Bubblewrap arguments.
+- identity and shell: `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`
+- terminal and locale: `TERM`, `COLORTERM`, `LANG`, `LANGUAGE` and every `LC_*` variable
+- session sockets: `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`
+- Wayland desktop: `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`, `MOZ_ENABLE_WAYLAND`, `LIBVA_DRIVER_NAME`
+
+X11 is not shared, so `DISPLAY` and `XAUTHORITY` are not inherited.
+
+The optional `inherit_env` list adds host variables to these, for example `inherit_env: [GOPATH, EDITOR]`. Names must be valid shell names. Variables that systemd sets for each service, such as `NOTIFY_SOCKET`, are refused.
+
+Saved `env` assignments override inherited values, and `SANDBOX` and `SANDBOX_NAME` override both. Sable skips an inherited variable whose value is not UTF-8, with a warning, and passes names, not values, on the `systemd-run` command line. **Avoid secrets in `env`** because Sable stores these values in plain text in `config.yaml` and passes them as Bubblewrap arguments.
 
 ### Describe the sandbox to its program
 
@@ -239,7 +248,7 @@ Sable runs a hook's commands in order, each one after the previous has exited. A
 - `post_stop` runs after the program and every other sandboxed process have exited, for any reason: a normal exit, a crash, Ctrl-C or `sbl stop`. Sable releases the sandbox lock first, so the hook can run `sbl diff`, `sbl merge` or `sbl rm` on the sandbox. `sbl stop`, `sbl rm -f` and the list's stop, restart and delete wait for the hook to finish before going on.
 - `post_delete` runs after `sbl rm` has deleted the sandbox.
 
-Hooks run outside the sandbox, as you, in the directory where you ran `sbl` and with its environment. Sable adds `SABLE_HOOK` (the hook's name), `SANDBOX_NAME`, `SANDBOX` (the sandbox's host directory, already deleted for `post_delete`) and `SANDBOX_ROOT` (the store). `post_launch` also gets `SANDBOX_PID`, the host PID of the sandboxed program. `post_stop` also gets `SANDBOX_EXIT_STATUS`, the status `sbl` exits with. A hook cannot undo its event: when a command fails, Sable prints a warning and keeps its own exit status. `post_launch` and `post_stop` run in the launch service, so their output follows the program's. `post_delete` runs with the removal command.
+Hooks run outside the sandbox, as you, in the directory where you ran `sbl`. `post_delete` runs with the environment of `sbl rm`. `post_launch` and `post_stop` run in the launch service, with the systemd user manager's environment plus the variables the sandbox inherits. Sable adds `SABLE_HOOK` (the hook's name), `SANDBOX_NAME`, `SANDBOX` (the sandbox's host directory, already deleted for `post_delete`) and `SANDBOX_ROOT` (the store). `post_launch` also gets `SANDBOX_PID`, the host PID of the sandboxed program. `post_stop` also gets `SANDBOX_EXIT_STATUS`, the status `sbl` exits with. A hook cannot undo its event: when a command fails, Sable prints a warning and keeps its own exit status. `post_launch` and `post_stop` run in the launch service, so their output follows the program's. `post_delete` runs with the removal command.
 
 Like the other settings, hooks are saved in `config.yaml` when the sandbox is created and reused on reopen. Editing the profile later does not change existing sandboxes.
 
@@ -414,7 +423,7 @@ With the default store, `sbl demo` sets `SANDBOX=/workspaces/demo` and `SANDBOX_
 - `/tmp` and `/run` are temporary, with selected runtime mounts for desktop applications. OpenSSH configuration drop-ins under `/etc/ssh/ssh_config.d` are temporary copies. `/etc/subuid` and `/etc/subgid` appear empty and read-only.
 - Each run gets a private, writable `$XDG_RUNTIME_DIR` (mode `0700`). The launcher mounts existing top-level host entries read-only at startup, except for `dconf` and JetBrains paths `air-ahp-*` and `jb.station.ij.*`. New top-level entries stay local to the session that creates them. Desktop applications can still change host settings through the session bus when it is shared.
 
-**Use this for filesystem experiments with trusted commands.** Programs can still read your home directory, including SSH keys, and inherit environment variables. Host sockets, the network and GPU devices may be available. A read-only socket mount still permits communication.
+**Use this for filesystem experiments with trusted commands.** Programs can still read your home directory, including SSH keys, and inherit the environment variables listed in [Launch profiles](#launch-profiles), such as `SSH_AUTH_SOCK`. Host sockets, the network and GPU devices may be available. A read-only socket mount still permits communication.
 
 ## Merge behavior
 
