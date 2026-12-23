@@ -1769,6 +1769,66 @@ hooks: {{}}
 }
 
 #[test]
+fn profile_check_all_reports_every_profile_and_partial() {
+    let f = Fixture::new();
+    let dir = f.dir.path().join("config/sable/profile.d");
+    fs::create_dir_all(dir.join("partials")).unwrap();
+    let files = [
+        ("10-good.yaml", "match_name: '^good$'\nimport: [good]"),
+        ("20-bad.yaml", "match_name: '^bad$'\nunexpected: true"),
+        (
+            "partials/good.yaml",
+            "layout: {extra: [{type: tmpfs, dst: /a}]}",
+        ),
+        ("partials/isolated.yaml", "no_net: true"),
+        // No profile imports this one, but it is checked all the same.
+        (
+            "partials/orphan.yaml",
+            "layout: {extra: [{type: ro-bind, src: /does-not-exist/sable}]}",
+        ),
+    ];
+    for (file, yaml) in files {
+        fs::write(dir.join(file), yaml).unwrap();
+    }
+
+    let output = f
+        .command()
+        .args(["profile", "check", "--all"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines = stdout
+        .lines()
+        .filter_map(|line| {
+            let (status, rest) = line.split_once(' ')?;
+            let file = rest.trim_start().split(':').next()?;
+            Some((status, file.strip_prefix(dir.to_str()?)?.to_owned()))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lines,
+        [
+            ("ok", "/10-good.yaml".to_owned()),
+            ("error", "/20-bad.yaml".to_owned()),
+            ("ok", "/partials/good.yaml".to_owned()),
+            ("error", "/partials/isolated.yaml".to_owned()),
+            ("error", "/partials/orphan.yaml".to_owned()),
+        ],
+        "{stdout}"
+    );
+    assert!(stdout.contains("unknown field `no_net`"), "{stdout}");
+    assert!(stdout.contains("/does-not-exist/sable"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("3 of 5 files failed"), "{stderr}");
+    assert!(!f.store.exists());
+
+    // A name or a profile cannot be combined with --all.
+    f.err(&["profile", "check", "--all", "good"]);
+    f.err(&["profile", "check"]);
+}
+
+#[test]
 fn only_the_first_matching_profile_is_fully_deserialized() {
     let f = Fixture::new();
     let dir = f.dir.path().join("config/sable/profile.d");

@@ -483,6 +483,16 @@ layout:
 
 The check never opens a [directory picker](#pick-directories-on-first-launch): it only checks that each root can be listed. It does not discover the automatic mounts either, so a source that only fails against them, such as a `file` copied through an automatic `bind`, still fails at launch. With no matching profile, it prints `profile: null` and the defaults. Since `profile` is a subcommand, use `sbl launch profile` for a sandbox called `profile`.
 
+`sbl profile check --all` checks every file instead: each profile in the profile directory, whatever its `match_name`, then each partial on its own, including partials that no profile imports yet. It prints `ok` or `error` with the reason for each file, and fails if any file does.
+
+```console
+$ sbl profile check --all
+ok     /home/ada/.config/sable/profile.d/10-development.yaml
+ok     /home/ada/.config/sable/profile.d/partials/empty-home.yaml
+error  /home/ada/.config/sable/profile.d/partials/fish.yaml: layout.extra[1] from fish: opening profile source /home/ada/.config/fishy: No such file or directory (os error 2)
+Error: 1 of 3 files failed
+```
+
 ## Storage and visibility
 
 The store defaults to `/workspaces`. Set `SANDBOX_ROOT` to change it, for example to `/var/tmp/sandboxes-$UID`. Pass `--sandbox-root DIR` to override it for one invocation. Use a dedicated private directory owned by your user (mode 0700). Root may also use another user's store, so `sudo sbl` reaches that user's sandboxes; it then runs their `config.yaml` hooks and merges their upper layer as root. The launcher creates missing directories when starting a named sandbox. The backing filesystem must support OverlayFS upper layers. The store should be outside your working tree and any shared runtime directories.

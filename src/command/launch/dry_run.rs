@@ -54,6 +54,37 @@ pub(in crate::command) fn dry_run(
     Ok(DryRun { report, skipped })
 }
 
+/// The outcome of checking one profile or partial file.
+pub(in crate::command) struct Checked {
+    pub file: PathBuf,
+    pub result: Result<()>,
+}
+
+/// Check every profile, then every partial on its own, so a partial no profile
+/// imports yet is checked too. Fails only if the profile directory cannot be listed.
+pub(in crate::command) fn lint(dirs: &UserDirs) -> Result<Vec<Checked>> {
+    let profile::Catalog { profiles, partials } = profile::catalog(dirs)?;
+    let check = |resolved: Result<profile::Resolved>| {
+        let resolved = resolved?;
+        Report::check(
+            Some(&resolved.file),
+            resolved.profile,
+            resolved.composition,
+            &dirs.xdg_roots,
+        )
+        .map(drop)
+    };
+    let profiles = profiles.into_iter().map(|file| Checked {
+        result: check(profile::resolve_file(file.clone(), dirs)),
+        file,
+    });
+    let partials = partials.into_iter().map(|file| Checked {
+        result: check(profile::resolve_partial(file.clone(), dirs)),
+        file,
+    });
+    Ok(profiles.chain(partials).collect())
+}
+
 /// A merged profile with its mounts expanded, printed by `sbl profile check`.
 #[derive(Serialize)]
 pub(in crate::command) struct Report {

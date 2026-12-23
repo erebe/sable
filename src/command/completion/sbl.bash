@@ -123,7 +123,7 @@ _sbl() {
         case $cmd in
             '') opts+=' -p --profile -d --detach -V --version' ;;
             launch) opts+=' -p --profile -d --detach' ;;
-            profile-check) opts+=' -p --profile' ;;
+            profile-check) opts+=' -p --profile --all' ;;
             list | ls | layout-view) opts+=' --plain' ;;
             diff) opts+=' -f --filter' ;;
             merge) opts+=' -f --filter -F --force -y --yes --unsafe-ignore-lock' ;;

@@ -11,7 +11,7 @@ mod inherit_env;
 mod layout;
 mod paths;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use regex::Regex;
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
@@ -127,21 +127,63 @@ pub(in crate::command) struct Skipped {
 /// Select and resolve the profile like [`resolve`], and report what the scan
 /// skipped and how imports were merged.
 pub(super) fn inspect(name: &str, requested: Option<&Path>, dirs: &UserDirs) -> Result<Inspection> {
-    let profile_dir = dirs.profile_dir();
-    let Selection { file, skipped } = select(name, requested, profile_dir.as_deref())?;
-    let selected = file
-        .map(|file| {
-            let mut profile: Profile = read(&file)?;
-            let composition = prepare(&mut profile, dirs.home.as_deref(), profile_dir.as_deref())
-                .with_context(|| format!("resolving profile {}", file.display()))?;
-            anyhow::Ok(Resolved {
-                file,
-                profile,
-                composition,
-            })
-        })
-        .transpose()?;
+    let Selection { file, skipped } = select(name, requested, dirs.profile_dir().as_deref())?;
+    let selected = file.map(|file| resolve_file(file, dirs)).transpose()?;
     Ok(Inspection { selected, skipped })
+}
+
+/// Read and resolve the profile in `file`, whatever its `match_name`.
+pub(super) fn resolve_file(file: PathBuf, dirs: &UserDirs) -> Result<Resolved> {
+    let mut profile: Profile = read(&file)?;
+    let composition = prepare(
+        &mut profile,
+        dirs.home.as_deref(),
+        dirs.profile_dir().as_deref(),
+    )
+    .with_context(|| format!("resolving profile {}", file.display()))?;
+    Ok(Resolved {
+        file,
+        profile,
+        composition,
+    })
+}
+
+/// Resolve the partial in `file` on its own, as a default profile that imports
+/// only it, so a partial no profile imports yet can still be checked.
+pub(super) fn resolve_partial(file: PathBuf, dirs: &UserDirs) -> Result<Resolved> {
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    let name = ImportName::try_from(stem.into_owned())?;
+    let mut profile = Profile {
+        import: vec![name],
+        ..Profile::default()
+    };
+    let composition = prepare(
+        &mut profile,
+        dirs.home.as_deref(),
+        dirs.profile_dir().as_deref(),
+    )?;
+    Ok(Resolved {
+        file,
+        profile,
+        composition,
+    })
+}
+
+/// The profiles and partials in the profile directory, in the order the scan and
+/// `sbl profile check --all` read them.
+pub(super) struct Catalog {
+    pub profiles: Vec<PathBuf>,
+    pub partials: Vec<PathBuf>,
+}
+
+pub(super) fn catalog(dirs: &UserDirs) -> Result<Catalog> {
+    let Some(dir) = dirs.profile_dir() else {
+        bail!("no profile directory: cannot determine the home directory");
+    };
+    Ok(Catalog {
+        profiles: list(&dir)?,
+        partials: list(&import::dir(&dir))?,
+    })
 }
 
 /// Normalize the profile's own paths, then merge its imports and validate the result.

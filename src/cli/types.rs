@@ -230,20 +230,25 @@ pub(crate) enum ProfileCommand {
     /// file destinations. Directory pickers are not opened, but their roots must be
     /// listable. Automatic mounts are not discovered. Prints the result as YAML, with
     /// the file each mount comes from. Profiles the scan could not read are warnings.
+    /// With --all, checks every profile and every partial instead, and fails if any does.
     #[command(after_help = "Examples:
   sbl profile check dev-42
-  sbl profile check -p development demo")]
+  sbl profile check -p development demo
+  sbl profile check --all")]
     Check(ProfileCheck),
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct ProfileCheck {
     /// Name of the sandbox to check the profile for
-    #[arg(value_parser = name)]
-    pub name: String,
+    #[arg(value_parser = name, required_unless_present = "all")]
+    pub name: Option<String>,
     /// Check a profile by name or YAML path instead of matching the sandbox name
     #[arg(short, long, value_name = "NAME_OR_FILE")]
     pub profile: Option<PathBuf>,
+    /// Check every profile and partial in the profile directory
+    #[arg(long, conflicts_with_all = ["name", "profile"])]
+    pub all: bool,
     #[arg(skip = UserDirs::from_env())]
     pub dirs: UserDirs,
 }

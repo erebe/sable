@@ -26,6 +26,11 @@ const DIR: &str = "partials";
 
 type Env = BTreeMap<String, String>;
 
+/// The directory holding the partials of `profile_dir`.
+pub(super) fn dir(profile_dir: &Path) -> PathBuf {
+    profile_dir.join(DIR)
+}
+
 /// The file a merged `layout.extra` mount comes from, so a report can show which
 /// partial to edit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,7 +117,7 @@ pub(super) fn apply(
             origins: vec![Origin::Own; profile.layout.extra.len()],
         });
     }
-    let Some(dir) = profile_dir.map(|dir| dir.join(DIR)) else {
+    let Some(dir) = profile_dir.map(dir) else {
         bail!("import: no profile directory to read partials from");
     };
     compose(profile, |name| {

@@ -155,6 +155,7 @@ complete -c sbl -n '__sbl_at 2 layout-add; or __sbl_at 3 layout-add; or __sbl_at
 # profile
 complete -c sbl -n '__sbl_at 0 profile' -a check -d 'Show the profile a new sandbox would get'
 complete -c sbl -n '__sbl_cmd profile-check' -s p -l profile -r -F -a '(__sbl_profiles)' -d 'Profile name or YAML file'
+complete -c sbl -n '__sbl_cmd profile-check' -l all -d 'Check every profile and partial'
 
 # launch
 complete -c sbl -n '__sbl_cmd - launch' -s p -l profile -r -F -a '(__sbl_profiles)' -d 'Profile name or YAML file'
