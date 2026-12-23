@@ -92,7 +92,7 @@ _sbl() {
             esac
             continue
         elif [[ $cmd == profile ]]; then
-            [[ $word == check ]] && cmd=profile-check
+            [[ $word == check || $word == llm ]] && cmd=profile-$word
             continue
         fi
         # Everything after the program belongs to it.
@@ -151,7 +151,7 @@ _sbl() {
             _sbl_add <<<$'view\nadd\nremove\nrm\ndelete'
             ;;
         profile)
-            _sbl_add <<<'check'
+            _sbl_add <<<$'check\nllm'
             ;;
         layout-add | layout-remove)
             case $cmd:$pos in

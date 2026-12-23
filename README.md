@@ -493,6 +493,8 @@ error  /home/ada/.config/sable/profile.d/partials/fish.yaml: layout.extra[1] fro
 Error: 1 of 3 files failed
 ```
 
+To have an LLM, such as a coding agent, write or change profiles, point it at `sbl profile llm`. The command prints a guide meant for an LLM, with the same content a skill file would hold: every field and which ones a partial may set, the path rules, the mount types, the merge rules of imports, how to structure profiles and partials, safety rules, an example, and the workflow of editing, then running `sbl profile check NAME` and `sbl profile check --all`. It ends with a section about this machine: the profile directory, each profile with its `match_name` or why the scan skips it, and the partials available to import. For example, ask the agent to run `sbl profile llm` and follow it to add a profile for `dev-*` sandboxes that imports your existing partials. `sbl --help` and `sbl profile --help` end with a hint for LLM agents that points to this command, so an agent that starts from the help finds it.
+
 ## Storage and visibility
 
 The store defaults to `/workspaces`. Set `SANDBOX_ROOT` to change it, for example to `/var/tmp/sandboxes-$UID`. Pass `--sandbox-root DIR` to override it for one invocation. Use a dedicated private directory owned by your user (mode 0700). Root may also use another user's store, so `sudo sbl` reaches that user's sandboxes; it then runs their `config.yaml` hooks and merges their upper layer as root. The launcher creates missing directories when starting a named sandbox. The backing filesystem must support OverlayFS upper layers. The store should be outside your working tree and any shared runtime directories.

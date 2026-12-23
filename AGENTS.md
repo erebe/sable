@@ -19,7 +19,7 @@ cargo test
 
 - `src/cli/types.rs`: clap definitions. `Launch` is the default command.
 - `src/command/launch/`: launching a sandbox.
-  - `profile/`: user-facing profile YAML (`$XDG_CONFIG_HOME/sable/profile.d/*.yaml`). Deserialization and normalization only. `import.rs` merges the partials (`profile.d/partials/*.yaml`) a profile imports into one `Profile`.
+  - `profile/`: user-facing profile YAML (`$XDG_CONFIG_HOME/sable/profile.d/*.yaml`). Deserialization and normalization only. `import.rs` merges the partials (`profile.d/partials/*.yaml`) a profile imports into one `Profile`. `guide.md` is the LLM guide `sbl profile llm` prints: update it with any profile field or rule change.
   - `launch_plan.rs`: turns a profile into a `LaunchPlan`, or reloads it on reopen.
   - `dry_run.rs`: `sbl profile check`. Resolves and checks a profile like a launch, without the picker or automatic discovery, and owns the YAML report format.
   - `config.rs`: owns the on-disk `config.yaml` format, kept separate from profile types.
@@ -76,7 +76,7 @@ cargo test
 ### Comments and docs
 
 - Write doc comments (`///`, `//!`) for modules and public items. Write inline comments to explain *why*, not *what*.
-- When behavior or a profile/config field changes, update `README.md` and `docs/launch.md` in the same change, including the CLI help text in `src/cli/types.rs`.
+- When behavior or a profile/config field changes, update `README.md` and `docs/launch.md` in the same change, including the CLI help text in `src/cli/types.rs`. A profile field or rule change also updates the LLM guide, `src/command/launch/profile/guide.md`.
 
 ### Tests
 

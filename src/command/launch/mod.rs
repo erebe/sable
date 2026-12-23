@@ -21,7 +21,10 @@ pub(super) use config::{
 pub(super) use dry_run::{Checked, dry_run, lint};
 pub(super) use extra::{append as append_mount, validate as validate_mounts};
 pub(super) use launch_plan::LaunchPlan;
-pub(super) use profile::{Mappings, Mount, Sources};
+pub(super) use profile::{
+    Catalog as ProfileCatalog, GUIDE as PROFILE_GUIDE, Mappings, Mount, Sources,
+    catalog as profile_catalog, match_name,
+};
 pub(super) use step::{Step, entry_step};
 
 use anyhow::{Result, ensure};

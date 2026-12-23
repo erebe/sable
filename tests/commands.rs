@@ -1829,6 +1829,46 @@ fn profile_check_all_reports_every_profile_and_partial() {
 }
 
 #[test]
+fn profile_llm_prints_the_guide_and_the_files_of_this_machine() {
+    let f = Fixture::new();
+    let dir = f.dir.path().join("config/sable/profile.d");
+    let missing = f.ok(&["profile", "llm"]);
+    assert!(missing.starts_with("# Writing Sable launch profiles"));
+    assert!(missing.contains("does not exist yet"), "{missing}");
+
+    fs::create_dir_all(dir.join("partials")).unwrap();
+    fs::write(dir.join("10-dev.yaml"), "match_name: '^dev-'").unwrap();
+    fs::write(dir.join("20-broken.yaml"), "layout: {}").unwrap();
+    fs::write(dir.join("partials/fish.yaml"), "env: {A: b}").unwrap();
+    let guide = f.ok(&["profile", "llm"]);
+    let machine = guide
+        .split_once("## This machine")
+        .map(|(_, machine)| machine)
+        .unwrap_or_default();
+    assert!(
+        machine.contains(&format!("`{}`", dir.display())),
+        "{machine}"
+    );
+    assert!(
+        machine.contains("- `10-dev.yaml`: match_name `^dev-`"),
+        "{machine}"
+    );
+    assert!(
+        machine.contains("- `20-broken.yaml`: skipped by the scan:"),
+        "{machine}"
+    );
+    assert!(machine.contains("- `fish`"), "{machine}");
+    assert!(!f.store.exists());
+
+    // An agent reading the help learns where the guide is.
+    for args in [&["--help"][..], &["profile", "--help"]] {
+        let help = f.ok(args);
+        assert!(help.contains("LLM agents: "), "{args:?}: {help}");
+        assert!(help.contains("run 'sbl profile llm'"), "{args:?}: {help}");
+    }
+}
+
+#[test]
 fn only_the_first_matching_profile_is_fully_deserialized() {
     let f = Fixture::new();
     let dir = f.dir.path().join("config/sable/profile.d");

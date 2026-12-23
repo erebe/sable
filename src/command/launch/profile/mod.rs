@@ -171,20 +171,31 @@ pub(super) fn resolve_partial(file: PathBuf, dirs: &UserDirs) -> Result<Resolved
 
 /// The profiles and partials in the profile directory, in the order the scan and
 /// `sbl profile check --all` read them.
-pub(super) struct Catalog {
+pub(in crate::command) struct Catalog {
+    /// The profile directory, which may not exist yet.
+    pub dir: PathBuf,
     pub profiles: Vec<PathBuf>,
     pub partials: Vec<PathBuf>,
 }
 
-pub(super) fn catalog(dirs: &UserDirs) -> Result<Catalog> {
+pub(in crate::command) fn catalog(dirs: &UserDirs) -> Result<Catalog> {
     let Some(dir) = dirs.profile_dir() else {
         bail!("no profile directory: cannot determine the home directory");
     };
     Ok(Catalog {
         profiles: list(&dir)?,
         partials: list(&import::dir(&dir))?,
+        dir,
     })
 }
+
+/// The `match_name` of the profile in `file`, as the scan reads it.
+pub(in crate::command) fn match_name(file: &Path) -> Result<String> {
+    read::<ProfileForSelect>(file).map(|profile| profile.match_name.as_str().to_owned())
+}
+
+/// Instructions for an LLM that writes profiles, printed by `sbl profile llm`.
+pub(in crate::command) const GUIDE: &str = include_str!("guide.md");
 
 /// Normalize the profile's own paths, then merge its imports and validate the result.
 fn prepare(
@@ -401,6 +412,47 @@ layout:
         fs::write(&local, "match_name: x\nimport: [fish]")?;
         let (_, profile) = resolve("x", Some(&local), &dirs)?.unwrap();
         assert_eq!(profile.inherit_env.0, ["FISH_FEATURES"]);
+        Ok(())
+    }
+
+    /// The YAML examples of the guide, each with the `profile.d/` path in its first line.
+    fn guide_examples() -> Result<Vec<(&'static str, &'static str)>> {
+        GUIDE
+            .split("```yaml\n")
+            .skip(1)
+            .map(|rest| {
+                let block = rest.split("```").next().unwrap_or_default();
+                let path = block
+                    .lines()
+                    .next()
+                    .and_then(|line| line.strip_prefix("# profile.d/"))
+                    .with_context(|| format!("a guide example must name its file:\n{block}"))?;
+                Ok((path, block))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_guide_example_parses_and_the_profile_resolves() -> Result<()> {
+        let examples = guide_examples()?;
+        assert!(examples.len() >= 2, "the guide lost its examples");
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join(".config/sable/profile.d");
+        fs::create_dir_all(dir.join("partials"))?;
+        for (path, yaml) in &examples {
+            if path.starts_with("partials/") {
+                serde_saphyr::from_str::<import::Partial>(yaml)
+                    .with_context(|| format!("parsing guide example {path}"))?;
+            } else {
+                serde_saphyr::from_str::<Profile>(yaml)
+                    .with_context(|| format!("parsing guide example {path}"))?;
+            }
+            fs::write(dir.join(path), yaml)?;
+        }
+        // Imports, env conflicts and path rules hold across the example files.
+        let (file, _) = resolve("dev-42", None, &dirs_in(home.path()))?
+            .context("the guide's example profile matches dev-42")?;
+        assert_eq!(file, dir.join("10-dev.yaml"));
         Ok(())
     }
 

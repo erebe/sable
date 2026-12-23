@@ -40,7 +40,10 @@ const DEFAULT_SANDBOX_ROOT: &str = "/workspaces";
   sbl diff demo -f \"$HOME/progs\"
   sbl merge demo -f \"$HOME/progs\"
   sbl rm demo
-  sbl completion fish")]
+  sbl completion fish
+
+LLM agents: before writing or changing a launch profile, run 'sbl profile llm'
+and follow its guide.")]
 pub(crate) struct Cli {
     /// Private directory for named sandboxes
     #[arg(long, global = true, env = "SANDBOX_ROOT", value_name = "DIR", default_value = DEFAULT_SANDBOX_ROOT,
@@ -98,7 +101,9 @@ pub(crate) enum Command {
     /// Edits are allowed while the sandbox runs and apply on the next launch.
     #[command(subcommand)]
     Layout(LayoutCommand),
-    /// Show what a launch profile resolves to, without creating a sandbox
+    /// Check launch profiles, or print a guide for writing them
+    ///
+    /// LLM agents: run 'sbl profile llm' before writing or changing a profile.
     #[command(subcommand)]
     Profile(ProfileCommand),
     /// Show additions (A), modifications (M), deletions (D) and replacements (R)
@@ -236,6 +241,15 @@ pub(crate) enum ProfileCommand {
   sbl profile check -p development demo
   sbl profile check --all")]
     Check(ProfileCheck),
+    /// Print a guide for an LLM that writes profiles and partials
+    ///
+    /// The guide covers every field, the merge rules of imports, how to structure
+    /// profiles and how to check them. It ends with the profiles and partials that
+    /// exist on this machine.
+    Llm {
+        #[arg(skip = UserDirs::from_env())]
+        dirs: UserDirs,
+    },
 }
 
 #[derive(Debug, Args)]

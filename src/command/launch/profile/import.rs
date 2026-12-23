@@ -83,7 +83,7 @@ impl fmt::Display for ImportName {
 /// partial setting them fails to parse.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Partial {
+pub(super) struct Partial {
     #[serde(default)]
     import: Vec<ImportName>,
     #[serde(default)]

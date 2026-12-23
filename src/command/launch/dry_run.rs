@@ -63,7 +63,9 @@ pub(in crate::command) struct Checked {
 /// Check every profile, then every partial on its own, so a partial no profile
 /// imports yet is checked too. Fails only if the profile directory cannot be listed.
 pub(in crate::command) fn lint(dirs: &UserDirs) -> Result<Vec<Checked>> {
-    let profile::Catalog { profiles, partials } = profile::catalog(dirs)?;
+    let profile::Catalog {
+        profiles, partials, ..
+    } = profile::catalog(dirs)?;
     let check = |resolved: Result<profile::Resolved>| {
         let resolved = resolved?;
         Report::check(
