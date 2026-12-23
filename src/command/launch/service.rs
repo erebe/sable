@@ -1,6 +1,6 @@
 //! Hand a prepared sandbox to systemd. Only the worker runs Bubblewrap.
 
-use super::{launch_plan::LaunchPlan, run};
+use super::{inherited_env, launch_plan::LaunchPlan, run};
 use crate::{cli::Launch, command::systemd_service, store::Store};
 use anyhow::{Context, Result, ensure};
 use std::{env, ffi::OsString, fmt::Write, os::unix::ffi::OsStringExt, path::Path};
@@ -17,7 +17,8 @@ pub(in crate::command) fn start(store: &Store, args: Launch) -> Result<()> {
     let argv = service_args(store.root(), &args.name, args.argv);
     // The worker must take its own lock; it will refuse a concurrent merge or launch.
     drop(sandbox);
-    systemd_service::start(store, &args.name, args.detach, &program, &argv)?;
+    let variables = inherited_env::select(env::vars_os(), &[]);
+    systemd_service::start(store, &args.name, args.detach, &program, &argv, variables)?;
     if args.detach {
         eprintln!(
             "Started {}. Follow its output with 'sbl logs {name} -f' and stop it with 'sbl stop {name}'",

@@ -2436,13 +2436,18 @@ fn assert_worker_args(f: &Fixture, mode: &str, program: &[&str]) {
         "--property=NotifyAccess=main",
         "--property=TimeoutStopSec=infinity",
         "--unit=sbl-demo.service",
-        "--setenv=XDG_CONFIG_HOME",
+        "--setenv=PATH",
     ] {
         assert!(
             options.iter().any(|arg| arg == expected),
             "{expected}: {options:?}"
         );
     }
+    // Only the variables the sandbox inherits reach the service.
+    assert!(
+        !options.iter().any(|arg| arg == "--setenv=XDG_CONFIG_HOME"),
+        "{options:?}"
+    );
     for flag in ["--wait", "--pty", "--pipe"] {
         assert_eq!(
             options.iter().any(|arg| arg == flag),
@@ -2623,6 +2628,7 @@ fn detach_hands_the_saved_sandbox_to_a_user_service() {
     populate_saved(&f, None);
     let output = f
         .command()
+        .env("SSH_AUTH_SOCK", "/run/hunter2/agent")
         .env("SBL_TEST_SECRET", "hunter2")
         .env("NOTIFY_SOCKET", "/not-for-the-sandbox")
         .args(["-d", "demo", "printf", "%s", "a b"])
@@ -2634,8 +2640,10 @@ fn detach_hands_the_saved_sandbox_to_a_user_service() {
     assert_worker_args(&f, "detached", &["--", "printf", "%s", "a b"]);
     let args = f.recorded_args("systemd-run").unwrap();
     // Values reach systemd-run through its environment, never its command line.
-    assert!(args.iter().any(|arg| arg == "--setenv=SBL_TEST_SECRET"));
+    assert!(args.iter().any(|arg| arg == "--setenv=SSH_AUTH_SOCK"));
     assert!(!args.iter().any(|arg| arg.contains("hunter2")), "{args:?}");
+    // Variables outside the allowlist, including the service manager's, stay behind.
+    assert!(!args.iter().any(|arg| arg.contains("SBL_TEST_SECRET")));
     assert!(!args.iter().any(|arg| arg.contains("NOTIFY_SOCKET")));
     // The parent released the lock for the service.
     f.ok(&["rm", "demo"]);

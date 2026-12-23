@@ -78,16 +78,18 @@ pub(super) fn notify_hooks() -> Result<()> {
     Ok(())
 }
 
-/// Start `program args` as a transient user service named after the sandbox.
+/// Start `program args` as a transient user service named after the sandbox, passing it
+/// `variables` from the caller's environment.
 pub(super) fn start(
     store: &Store,
     name: &str,
     detached: bool,
     program: &Path,
     args: &[OsString],
+    variables: impl IntoIterator<Item = (String, OsString)>,
 ) -> Result<()> {
     let description = identity::description(store, detached)?;
-    let variables = forwarded_variables(env::vars_os());
+    let variables = forwarded_variables(variables);
     let command = start_command(
         &unit(name),
         &description,
@@ -161,16 +163,12 @@ fn logs_command(unit: &str, follow: bool, lines: Option<u32>) -> Command {
     command
 }
 
-/// Names of the variables a foreground launch would pass to the sandbox. The service
-/// manager starts with its own environment, so each one must be forwarded explicitly.
-fn forwarded_variables(variables: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<String> {
+/// Names of the variables to forward. The service manager starts the unit with its own
+/// environment, so each one must be named; systemd-run copies the values from its own.
+fn forwarded_variables(variables: impl IntoIterator<Item = (String, OsString)>) -> Vec<String> {
     variables
         .into_iter()
         .filter_map(|(name, value)| {
-            let name = name.into_string().ok().filter(|name| valid_name(name))?;
-            if SERVICE_MANAGER_VARIABLES.contains(&name.as_str()) {
-                return None;
-            }
             // Values travel over D-Bus, which only carries UTF-8 strings.
             if value.to_str().is_none() {
                 eprintln!("Not passing {name} to the service: its value is not UTF-8");
@@ -179,13 +177,6 @@ fn forwarded_variables(variables: impl IntoIterator<Item = (OsString, OsString)>
             Some(name)
         })
         .collect()
-}
-
-fn valid_name(name: &str) -> bool {
-    name.bytes()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
 fn run(mut command: Command) -> Result<()> {
@@ -258,18 +249,14 @@ mod tests {
     }
 
     #[test]
-    fn only_portable_caller_variables_are_forwarded() {
+    fn only_utf8_values_are_forwarded() {
         use std::os::unix::ffi::OsStringExt;
         let variables = [
             ("HOME", b"/home/ada".to_vec()),
-            ("_private", b"x".to_vec()),
-            ("JOURNAL_STREAM", b"8:1234".to_vec()),
-            ("INVOCATION_ID", b"abc".to_vec()),
-            ("1BAD", b"x".to_vec()),
-            ("BAD-NAME", b"x".to_vec()),
             ("BINARY", vec![0xff]),
+            ("LANG", b"C.UTF-8".to_vec()),
         ]
-        .map(|(name, value)| (OsString::from(name), OsString::from_vec(value)));
-        assert_eq!(forwarded_variables(variables), ["HOME", "_private"]);
+        .map(|(name, value)| (name.to_owned(), OsString::from_vec(value)));
+        assert_eq!(forwarded_variables(variables), ["HOME", "LANG"]);
     }
 }

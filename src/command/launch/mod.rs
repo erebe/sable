@@ -3,6 +3,7 @@
 mod adapter;
 mod config;
 mod extra;
+mod inherited_env;
 mod launch_plan;
 mod layout_file;
 mod mount_sequence;
