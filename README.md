@@ -453,6 +453,36 @@ Sable merges the imports when it creates the sandbox, in this order: each import
 
 A missing partial, an import cycle or an invalid partial stops the launch before the sandbox exists, and the error lists the chain of imports. The merged result is saved in `config.yaml` like any profile, so later changes to a partial only affect new sandboxes.
 
+### Check a profile and help an LLM write one
+
+`sbl profile check NAME` shows the profile a new sandbox called `NAME` would get, without creating it. Add `-p` to check a given profile, as with a launch. Sable selects and merges the profile as a launch would, then runs the checks a launch runs before creating the sandbox: path rules, XDG directories, host sources and their types, and `file` destinations. It prints the result as YAML on standard output, with each import in the order applied, the expanded mounts in launch order and, for each mount, `from`: the partial or profile file to edit. Profiles the scan could not read are printed as warnings, since a launch skips them silently.
+
+```console
+$ sbl profile check dev-42
+profile: /home/ada/.config/sable/profile.d/10-development.yaml
+imports:
+- empty-home
+- fish
+...
+layout:
+  extra:
+  - type: tmpfs
+    dst: /home/ada
+    from: empty-home
+  - type: overlay
+    src: /home/ada/.config/fish
+    dst: /home/ada/.config/fish
+    from: fish
+  - type: overlay
+    user:
+    - /home/ada/progs
+    dst: /home/ada/work
+    pick: at launch
+    from: 10-development.yaml
+```
+
+The check never opens a [directory picker](#pick-directories-on-first-launch): it only checks that each root can be listed. It does not discover the automatic mounts either, so a source that only fails against them, such as a `file` copied through an automatic `bind`, still fails at launch. With no matching profile, it prints `profile: null` and the defaults. Since `profile` is a subcommand, use `sbl launch profile` for a sandbox called `profile`.
+
 ## Storage and visibility
 
 The store defaults to `/workspaces`. Set `SANDBOX_ROOT` to change it, for example to `/var/tmp/sandboxes-$UID`. Pass `--sandbox-root DIR` to override it for one invocation. Use a dedicated private directory owned by your user (mode 0700). Root may also use another user's store, so `sudo sbl` reaches that user's sandboxes; it then runs their `config.yaml` hooks and merges their upper layer as root. The launcher creates missing directories when starting a named sandbox. The backing filesystem must support OverlayFS upper layers. The store should be outside your working tree and any shared runtime directories.

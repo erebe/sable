@@ -66,6 +66,8 @@ flowchart TD
 
 The [config serializer](../src/command/launch/config.rs) writes its own YAML format. The input profile describes choices. The saved config records their results.
 
+`sbl profile check` runs this stage up to the plan, without a sandbox. [`dry_run`](../src/command/launch/dry_run.rs) calls `profile::inspect`, which wraps the same selection and merge as `resolve` but also returns the candidates the scan skipped, the order partials were applied and the origin of each `extra` mount. It then appends the mounts one by one with `extra::append` and validates the growing layout with `extra::validate` after each one, so an error names the mount and file that caused it. Two steps differ from a launch: a `user` entry only lists its roots instead of opening the picker, and automatic discovery never runs, so `extra::validate` sees no automatic mounts. The dry run owns its YAML report, which is separate from `config.yaml`.
+
 Profiles accept a program string or an argument list. Saved `exec` and hook commands always use argument lists. Both parsers construct a checked [Argv](../src/command/argv.rs) before dispatch: the program must be nonempty and no argument may contain a NUL byte. Invalid saved commands stop a reopen even if the caller supplies a program override. Removal treats them like any other damaged config: warn and skip the hook.
 
 | Lifetime | Data | Used for |

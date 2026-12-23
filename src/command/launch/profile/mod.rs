@@ -26,7 +26,7 @@ use env::EnvVariables;
 use exec::Exec;
 pub(in crate::command) use extra::{Mappings, Mount, Sources};
 pub(super) use hooks::Hooks;
-use import::ImportName;
+pub(super) use import::{Composition, ImportName, Origin};
 pub(super) use inherit_env::InheritEnv;
 pub(super) use layout::ProfileLayout;
 
@@ -99,37 +99,103 @@ pub(super) fn resolve(
     requested: Option<&Path>,
     dirs: &UserDirs,
 ) -> Result<Option<(PathBuf, Profile)>> {
+    let selected = inspect(name, requested, dirs)?.selected;
+    Ok(selected.map(|resolved| (resolved.file, resolved.profile)))
+}
+
+/// The outcome of profile selection for a sandbox name, as `sbl profile check` shows it.
+pub(super) struct Inspection {
+    /// `None` when no profile matches, so the defaults apply.
+    pub selected: Option<Resolved>,
+    /// Candidates the scan could not read before reaching its match.
+    pub skipped: Vec<Skipped>,
+}
+
+/// A selected profile with its imports merged.
+pub(super) struct Resolved {
+    pub file: PathBuf,
+    pub profile: Profile,
+    pub composition: Composition,
+}
+
+/// A profile file the scan passed over because it could not read its `match_name`.
+pub(in crate::command) struct Skipped {
+    pub file: PathBuf,
+    pub error: anyhow::Error,
+}
+
+/// Select and resolve the profile like [`resolve`], and report what the scan
+/// skipped and how imports were merged.
+pub(super) fn inspect(name: &str, requested: Option<&Path>, dirs: &UserDirs) -> Result<Inspection> {
     let profile_dir = dirs.profile_dir();
-    let Some(file) = select(name, requested, profile_dir.as_deref())? else {
-        return Ok(None);
-    };
-    let mut profile: Profile = read(&file)?;
-    prepare(&mut profile, dirs.home.as_deref(), profile_dir.as_deref())
-        .with_context(|| format!("resolving profile {}", file.display()))?;
-    Ok(Some((file, profile)))
+    let Selection { file, skipped } = select(name, requested, profile_dir.as_deref())?;
+    let selected = file
+        .map(|file| {
+            let mut profile: Profile = read(&file)?;
+            let composition = prepare(&mut profile, dirs.home.as_deref(), profile_dir.as_deref())
+                .with_context(|| format!("resolving profile {}", file.display()))?;
+            anyhow::Ok(Resolved {
+                file,
+                profile,
+                composition,
+            })
+        })
+        .transpose()?;
+    Ok(Inspection { selected, skipped })
 }
 
 /// Normalize the profile's own paths, then merge its imports and validate the result.
-fn prepare(profile: &mut Profile, home: Option<&Path>, profile_dir: Option<&Path>) -> Result<()> {
+fn prepare(
+    profile: &mut Profile,
+    home: Option<&Path>,
+    profile_dir: Option<&Path>,
+) -> Result<Composition> {
     profile.layout.normalize(home)?;
     if let Some(dir) = &mut profile.ch_dir {
         paths::resolve_path("ch_dir", dir, home)?;
     }
-    import::apply(profile, profile_dir, home)?;
-    super::validate_containers(profile.containers, profile.no_net)
+    let composition = import::apply(profile, profile_dir, home)?;
+    super::validate_containers(profile.containers, profile.no_net)?;
+    Ok(composition)
 }
 
-fn select(name: &str, requested: Option<&Path>, dir: Option<&Path>) -> Result<Option<PathBuf>> {
+struct Selection {
+    file: Option<PathBuf>,
+    skipped: Vec<Skipped>,
+}
+
+fn select(name: &str, requested: Option<&Path>, dir: Option<&Path>) -> Result<Selection> {
+    let mut skipped = Vec::new();
     if let Some(requested) = requested {
-        return explicit_path(requested, dir).map(Some);
+        let file = explicit_path(requested, dir)?;
+        return Ok(Selection {
+            file: Some(file),
+            skipped,
+        });
     }
     let Some(dir) = dir else {
-        return Ok(None);
+        return Ok(Selection {
+            file: None,
+            skipped,
+        });
     };
     // Only the first matching file needs to deserialize its layout and environment.
-    Ok(list(dir)?.into_iter().find(|file| {
-        read::<ProfileForSelect>(file).is_ok_and(|candidate| candidate.match_name.is_match(name))
-    }))
+    for file in list(dir)? {
+        match read::<ProfileForSelect>(&file) {
+            Ok(candidate) if candidate.match_name.is_match(name) => {
+                return Ok(Selection {
+                    file: Some(file),
+                    skipped,
+                });
+            }
+            Ok(_) => {}
+            Err(error) => skipped.push(Skipped { file, error }),
+        }
+    }
+    Ok(Selection {
+        file: None,
+        skipped,
+    })
 }
 
 /// The `*.yaml` files directly in `dir`, in the order the scan tries them. A
@@ -293,6 +359,40 @@ layout:
         fs::write(&local, "match_name: x\nimport: [fish]")?;
         let (_, profile) = resolve("x", Some(&local), &dirs)?.unwrap();
         assert_eq!(profile.inherit_env.0, ["FISH_FEATURES"]);
+        Ok(())
+    }
+
+    #[test]
+    fn inspection_reports_unreadable_candidates_before_the_match() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join(".config/sable/profile.d");
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("00-malformed.yaml"), "match_name: [")?;
+        fs::write(dir.join("01-other.yaml"), "match_name: '^other$'")?;
+        fs::write(dir.join("02-dev.yaml"), "match_name: '^dev$'")?;
+        fs::write(dir.join("03-after.yaml"), "layout: {}")?;
+        let dirs = dirs_in(home.path());
+
+        let inspection = inspect("dev", None, &dirs)?;
+        let skipped = inspection.skipped.iter().map(|skipped| &skipped.file);
+        assert_eq!(
+            skipped.collect::<Vec<_>>(),
+            [&dir.join("00-malformed.yaml")]
+        );
+        let error = format!("{:#}", inspection.skipped[0].error);
+        assert!(error.contains("parsing profile"), "{error}");
+        assert_eq!(
+            inspection.selected.map(|resolved| resolved.file),
+            Some(dir.join("02-dev.yaml"))
+        );
+
+        // Without a match, every unreadable candidate is reported.
+        let inspection = inspect("unmatched", None, &dirs)?;
+        assert!(inspection.selected.is_none());
+        assert_eq!(inspection.skipped.len(), 2);
+        // An explicit profile skips the scan.
+        let inspection = inspect("dev", Some(Path::new("01-other")), &dirs)?;
+        assert!(inspection.skipped.is_empty());
         Ok(())
     }
 

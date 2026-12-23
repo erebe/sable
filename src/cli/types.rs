@@ -36,6 +36,7 @@ const DEFAULT_SANDBOX_ROOT: &str = "/workspaces";
   sbl layout add demo ro-bind \"$HOME/data\" /data
   sbl layout view demo
   sbl layout rm demo /data
+  sbl profile check dev-42
   sbl diff demo -f \"$HOME/progs\"
   sbl merge demo -f \"$HOME/progs\"
   sbl rm demo
@@ -97,6 +98,9 @@ pub(crate) enum Command {
     /// Edits are allowed while the sandbox runs and apply on the next launch.
     #[command(subcommand)]
     Layout(LayoutCommand),
+    /// Show what a launch profile resolves to, without creating a sandbox
+    #[command(subcommand)]
+    Profile(ProfileCommand),
     /// Show additions (A), modifications (M), deletions (D) and replacements (R)
     Diff(ChangeSelection),
     /// Apply a sandbox's changes to the host filesystem
@@ -214,6 +218,34 @@ pub(crate) enum LayoutCommand {
         #[arg(value_parser = PathBufValueParser::new().try_map(absolute_path))]
         dst: PathBuf,
     },
+}
+
+/// Inspect launch profiles without creating a sandbox.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ProfileCommand {
+    /// Show the profile a new sandbox would get, without creating it
+    ///
+    /// Selects the profile as a launch would, merges its imports and runs the checks a
+    /// launch runs before creating the sandbox: paths, XDG directories, host sources and
+    /// file destinations. Directory pickers are not opened, but their roots must be
+    /// listable. Automatic mounts are not discovered. Prints the result as YAML, with
+    /// the file each mount comes from. Profiles the scan could not read are warnings.
+    #[command(after_help = "Examples:
+  sbl profile check dev-42
+  sbl profile check -p development demo")]
+    Check(ProfileCheck),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ProfileCheck {
+    /// Name of the sandbox to check the profile for
+    #[arg(value_parser = name)]
+    pub name: String,
+    /// Check a profile by name or YAML path instead of matching the sandbox name
+    #[arg(short, long, value_name = "NAME_OR_FILE")]
+    pub profile: Option<PathBuf>,
+    #[arg(skip = UserDirs::from_env())]
+    pub dirs: UserDirs,
 }
 
 /// The type of an explicit mount, named as in a profile's `layout.extra`.

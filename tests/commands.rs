@@ -1670,6 +1670,105 @@ fn invalid_partials_stop_the_launch_before_creating_a_sandbox() {
 }
 
 #[test]
+fn profile_check_prints_the_merged_profile_without_creating_a_sandbox() {
+    let f = Fixture::new();
+    let dir = f.dir.path().join("config/sable/profile.d");
+    fs::create_dir_all(dir.join("partials")).unwrap();
+    fs::create_dir(f.host.join("progs")).unwrap();
+    fs::write(f.host.join("notes"), "notes").unwrap();
+    fs::write(dir.join("00-malformed.yaml"), "match_name: [").unwrap();
+    fs::write(
+        dir.join("10-dev.yaml"),
+        "match_name: '^dev-'
+import: [tool]
+env: {SHARED: own}
+layout:
+  extra:
+    - {type: overlay, user: ~/progs, dst: /work}",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("partials/tool.yaml"),
+        "import: [base]
+env: {SHARED: tool, TOOL: tool}
+layout:
+  extra: [{type: ro-bind, src: ~/notes, dst: /notes}]",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("partials/base.yaml"),
+        "inherit_env: [BASE_VAR]
+layout:
+  extra: [{type: tmpfs, dst: /scratch}]",
+    )
+    .unwrap();
+
+    let check = |name: &str| {
+        f.command()
+            .env("HOME", &f.host)
+            .args(["profile", "check", name])
+            .output()
+            .unwrap()
+    };
+    let output = check("dev-1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("warning: skipped") && stderr.contains("00-malformed.yaml"),
+        "{stderr}"
+    );
+    let host = f.host.display();
+    let expected = format!(
+        "profile: {}
+imports:
+- base
+- tool
+no_net: false
+no_dbus: false
+expose_layout: false
+containers: false
+env:
+  SHARED: own
+  TOOL: tool
+inherit_env:
+- BASE_VAR
+layout:
+  auto:
+    type: overlay
+    root: /
+  extra:
+  - type: tmpfs
+    dst: /scratch
+    from: base
+  - type: ro-bind
+    src: {host}/notes
+    dst: /notes
+    from: tool
+  - type: overlay
+    user:
+    - {host}/progs
+    dst: /work
+    pick: at launch
+    from: 10-dev.yaml
+hooks: {{}}
+",
+        dir.join("10-dev.yaml").display()
+    );
+    assert_eq!(success(output), expected);
+
+    let output = check("other");
+    assert!(success(output).starts_with("profile: null\n"));
+    assert!(!f.store.exists());
+
+    fs::remove_file(f.host.join("notes")).unwrap();
+    let error = String::from_utf8_lossy(&check("dev-2").stderr).into_owned();
+    assert!(
+        error.contains("layout.extra[1] from tool") && error.contains("notes"),
+        "{error}"
+    );
+    assert!(!f.store.exists());
+}
+
+#[test]
 fn only_the_first_matching_profile_is_fully_deserialized() {
     let f = Fixture::new();
     let dir = f.dir.path().join("config/sable/profile.d");

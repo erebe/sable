@@ -2,7 +2,8 @@
 # Sandbox names come from 'sbl list --plain' and profile names from profile.d, read on each Tab.
 
 # Print three lines describing the words before the cursor: the subcommand
-# ('-' before one, 'launch' for 'sbl NAME', 'layout-view' for 'sbl layout view'),
+# ('-' before one, 'launch' for 'sbl NAME', 'layout-view' for 'sbl layout view',
+# 'profile-check' for 'sbl profile check'),
 # how many of its positional
 # arguments are complete, and the index of the launched program (0 if none yet).
 function __sbl_state
@@ -26,7 +27,7 @@ function __sbl_state
             continue
         end
         if test $cmd = -
-            if contains -- $word launch list ls layout diff merge remove rm delete stop logs completion help
+            if contains -- $word launch list ls layout profile diff merge remove rm delete stop logs completion help
                 set cmd $word
                 continue
             end
@@ -41,6 +42,9 @@ function __sbl_state
                 case remove rm delete
                     set cmd layout-remove
             end
+            continue
+        else if test $cmd = profile
+            test $word = check; and set cmd profile-check
             continue
         end
         # Everything after the program belongs to it.
@@ -58,7 +62,7 @@ function __sbl_takes_value --argument-names cmd option
         case --sandbox-root
             return 0
         case -p --profile
-            contains -- $cmd - launch
+            contains -- $cmd - launch profile-check
         case -f --filter
             contains -- $cmd diff merge
         case -n --lines
@@ -126,6 +130,7 @@ complete -c sbl -n '__sbl_at 0 -' -s V -l version -d 'Print version'
 complete -c sbl -n '__sbl_at 0 -' -a launch -d 'Run a program in a sandbox (default)'
 complete -c sbl -n '__sbl_at 0 -' -a 'list ls' -d 'List, start, stop, restart or delete sandboxes'
 complete -c sbl -n '__sbl_at 0 -' -a layout -d 'Browse saved mounts or change explicit mounts'
+complete -c sbl -n '__sbl_at 0 -' -a profile -d 'Show what a launch profile resolves to'
 complete -c sbl -n '__sbl_at 0 -' -a diff -d 'Show changes in a sandbox'
 complete -c sbl -n '__sbl_at 0 -' -a merge -d 'Apply a sandbox\'s changes to the host'
 complete -c sbl -n '__sbl_at 0 -' -a 'remove rm delete' -d 'Delete a sandbox and its changes'
@@ -133,8 +138,8 @@ complete -c sbl -n '__sbl_at 0 -' -a stop -d 'Stop a foreground or detached sand
 complete -c sbl -n '__sbl_at 0 -' -a logs -d 'Read the user journal by sandbox name'
 complete -c sbl -n '__sbl_at 0 -' -a completion -d 'Install shell completion'
 complete -c sbl -n '__sbl_at 0 -' -a help -d 'Print help for a subcommand'
-complete -c sbl -n '__sbl_at 0 - launch layout-view layout-add layout-remove diff merge remove rm delete stop logs' -a '(__sbl_sandboxes)' -d Sandbox
-complete -c sbl -n '__sbl_at 0 help' -a 'launch list layout diff merge remove stop logs completion'
+complete -c sbl -n '__sbl_at 0 - launch layout-view layout-add layout-remove profile-check diff merge remove rm delete stop logs' -a '(__sbl_sandboxes)' -d Sandbox
+complete -c sbl -n '__sbl_at 0 help' -a 'launch list layout profile diff merge remove stop logs completion'
 
 # list
 complete -c sbl -n '__sbl_cmd list ls' -l plain -d 'Print names instead of opening the table'
@@ -146,6 +151,10 @@ complete -c sbl -n '__sbl_at 0 layout' -a add -d 'Append a mount'
 complete -c sbl -n '__sbl_at 0 layout' -a 'remove rm delete' -d 'Remove a mount'
 complete -c sbl -n '__sbl_at 1 layout-add' -a 'tmpfs overlay bind ro-bind file' -d 'Mount type'
 complete -c sbl -n '__sbl_at 2 layout-add; or __sbl_at 3 layout-add; or __sbl_at 1 layout-remove' -F
+
+# profile
+complete -c sbl -n '__sbl_at 0 profile' -a check -d 'Show the profile a new sandbox would get'
+complete -c sbl -n '__sbl_cmd profile-check' -s p -l profile -r -F -a '(__sbl_profiles)' -d 'Profile name or YAML file'
 
 # launch
 complete -c sbl -n '__sbl_cmd - launch' -s p -l profile -r -F -a '(__sbl_profiles)' -d 'Profile name or YAML file'

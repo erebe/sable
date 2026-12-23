@@ -1,6 +1,6 @@
 //! Parse layout.auto and supply its defaults.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Deserialize)]
@@ -24,7 +24,8 @@ fn default_root() -> PathBuf {
     "/".into()
 }
 
-#[derive(Clone, Copy, Deserialize)]
+// Serialized for `sbl profile check`, with the names a profile uses.
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(in crate::command::launch) enum AutoMode {
     Overlay,

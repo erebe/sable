@@ -26,6 +26,24 @@ const DIR: &str = "partials";
 
 type Env = BTreeMap<String, String>;
 
+/// The file a merged `layout.extra` mount comes from, so a report can show which
+/// partial to edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::command::launch) enum Origin {
+    /// The profile itself.
+    Own,
+    Partial(ImportName),
+}
+
+/// What merging the imports did, beyond the merged profile.
+#[derive(Debug, Default)]
+pub(in crate::command::launch) struct Composition {
+    /// Partials in the order their fields were applied.
+    pub applied: Vec<ImportName>,
+    /// The origin of each `layout.extra` mount, in mount order.
+    pub origins: Vec<Origin>,
+}
+
 /// Name of a partial: its file name in the partials directory, without `.yaml`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String")]
@@ -87,9 +105,12 @@ pub(super) fn apply(
     profile: &mut Profile,
     profile_dir: Option<&Path>,
     home: Option<&Path>,
-) -> Result<()> {
+) -> Result<Composition> {
     if profile.import.is_empty() {
-        return Ok(());
+        return Ok(Composition {
+            applied: Vec::new(),
+            origins: vec![Origin::Own; profile.layout.extra.len()],
+        });
     }
     let Some(dir) = profile_dir.map(|dir| dir.join(DIR)) else {
         bail!("import: no profile directory to read partials from");
@@ -104,7 +125,10 @@ pub(super) fn apply(
 
 /// Merge the partials returned by `load` into `profile`. Kept apart from the
 /// filesystem so the merge rules can be tested on their own.
-fn compose(profile: &mut Profile, load: impl FnMut(&ImportName) -> Result<Partial>) -> Result<()> {
+fn compose(
+    profile: &mut Profile,
+    load: impl FnMut(&ImportName) -> Result<Partial>,
+) -> Result<Composition> {
     let imports = take(&mut profile.import);
     let mut graph = Graph::new(load);
     for name in &imports {
@@ -118,19 +142,24 @@ fn compose(profile: &mut Profile, load: impl FnMut(&ImportName) -> Result<Partia
             .partials
             .remove(name)
             .expect("every partial in the order was loaded once");
-        merged.add(partial.inherit_env, partial.layout, partial.hooks);
+        let origin = Origin::Partial(name.clone());
+        merged.add(origin, partial.inherit_env, partial.layout, partial.hooks);
     }
     let own_layout = PartialLayout {
         hide: profile.layout.hide.take(),
         extra: take(&mut profile.layout.extra),
     };
     merged.add(
+        Origin::Own,
         take(&mut profile.inherit_env),
         own_layout,
         take(&mut profile.hooks),
     );
-    merged.write_to(profile);
-    Ok(())
+    let origins = merged.write_to(profile);
+    Ok(Composition {
+        applied: graph.order,
+        origins,
+    })
 }
 
 /// The partials reachable from a profile, each loaded once.
@@ -234,11 +263,20 @@ struct Merged {
     inherit_env: Vec<String>,
     hide: Vec<PathBuf>,
     extra: Vec<Mount>,
+    origins: Vec<Origin>,
     hooks: Hooks,
 }
 
 impl Merged {
-    fn add(&mut self, inherit_env: InheritEnv, layout: PartialLayout, hooks: Hooks) {
+    fn add(
+        &mut self,
+        origin: Origin,
+        inherit_env: InheritEnv,
+        layout: PartialLayout,
+        hooks: Hooks,
+    ) {
+        self.origins
+            .extend(std::iter::repeat_n(origin, layout.extra.len()));
         self.inherit_env.extend(inherit_env.0);
         self.hide
             .extend(layout.hide.into_iter().flat_map(|hide| hide.src));
@@ -246,12 +284,14 @@ impl Merged {
         self.hooks.extend(hooks);
     }
 
-    fn write_to(self, profile: &mut Profile) {
+    /// Store the merged fields in `profile` and return the origin of each mount.
+    fn write_to(self, profile: &mut Profile) -> Vec<Origin> {
         profile.inherit_env = InheritEnv(first_occurrences(self.inherit_env));
         let hide = first_occurrences(self.hide);
         profile.layout.hide = (!hide.is_empty()).then_some(Hide { src: hide });
         profile.layout.extra = self.extra;
         profile.hooks = self.hooks;
+        self.origins
     }
 }
 
@@ -360,6 +400,44 @@ mod tests {
         )?;
         assert_eq!(tmpfs_destinations(&profile), ["/base", "/a", "/b", "/own"]);
         assert!(profile.import.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn origins_follow_the_merged_mounts_through_nested_imports() -> Result<()> {
+        let mut profile: Profile = serde_saphyr::from_str(
+            "match_name: x\nimport: [a, b]\nlayout: {extra: [{type: tmpfs, dst: /own}]}",
+        )?;
+        let composition = compose(
+            &mut profile,
+            partials(&[
+                (
+                    "a",
+                    "import: [base]\nlayout: {extra: [{type: tmpfs, dst: [/a1, /a2]}]}",
+                ),
+                ("b", "env: {B: b}"),
+                ("base", "layout: {extra: [{type: tmpfs, dst: /base}]}"),
+            ]),
+        )?;
+        let partial = |name: &str| Origin::Partial(ImportName(name.into()));
+        assert_eq!(
+            composition.origins,
+            [partial("base"), partial("a"), Origin::Own]
+        );
+        assert_eq!(composition.origins.len(), profile.layout.extra.len());
+        let applied = composition.applied.iter().map(ToString::to_string);
+        assert_eq!(applied.collect::<Vec<_>>(), ["base", "a", "b"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_profile_without_imports_owns_every_mount() -> Result<()> {
+        let mut profile: Profile = serde_saphyr::from_str(
+            "match_name: x\nlayout: {extra: [{type: tmpfs, dst: [/a, /b]}]}",
+        )?;
+        let composition = apply(&mut profile, None, None)?;
+        assert_eq!(composition.origins, [Origin::Own]);
+        assert!(composition.applied.is_empty());
         Ok(())
     }
 

@@ -28,7 +28,7 @@ _sbl_add() {
 _sbl_takes_value() {
     case $2 in
         --sandbox-root) return 0 ;;
-        -p | --profile) [[ -z $1 || $1 == launch ]] ;;
+        -p | --profile) [[ -z $1 || $1 == launch || $1 == profile-check ]] ;;
         -f | --filter) [[ $1 == diff || $1 == merge ]] ;;
         -n | --lines) [[ $1 == logs ]] ;;
         *) return 1 ;;
@@ -78,7 +78,7 @@ _sbl() {
         fi
         if [[ -z $cmd ]]; then
             case $word in
-                launch | list | ls | layout | diff | merge | remove | rm | delete | stop | logs | completion | help)
+                launch | list | ls | layout | profile | diff | merge | remove | rm | delete | stop | logs | completion | help)
                     cmd=$word
                     continue
                     ;;
@@ -90,6 +90,9 @@ _sbl() {
                 view | add) cmd=layout-$word ;;
                 remove | rm | delete) cmd=layout-remove ;;
             esac
+            continue
+        elif [[ $cmd == profile ]]; then
+            [[ $word == check ]] && cmd=profile-check
             continue
         fi
         # Everything after the program belongs to it.
@@ -120,6 +123,7 @@ _sbl() {
         case $cmd in
             '') opts+=' -p --profile -d --detach -V --version' ;;
             launch) opts+=' -p --profile -d --detach' ;;
+            profile-check) opts+=' -p --profile' ;;
             list | ls | layout-view) opts+=' --plain' ;;
             diff) opts+=' -f --filter' ;;
             merge) opts+=' -f --filter -F --force -y --yes --unsafe-ignore-lock' ;;
@@ -133,7 +137,7 @@ _sbl() {
     case $cmd in
         '')
             _sbl_add < <(_sbl_sandboxes)
-            _sbl_add <<<$'launch\nlist\nls\nlayout\ndiff\nmerge\nremove\nrm\ndelete\nstop\nlogs\ncompletion\nhelp'
+            _sbl_add <<<$'launch\nlist\nls\nlayout\nprofile\ndiff\nmerge\nremove\nrm\ndelete\nstop\nlogs\ncompletion\nhelp'
             ;;
         launch)
             if ((pos == 0)); then
@@ -146,6 +150,9 @@ _sbl() {
         layout)
             _sbl_add <<<$'view\nadd\nremove\nrm\ndelete'
             ;;
+        profile)
+            _sbl_add <<<'check'
+            ;;
         layout-add | layout-remove)
             case $cmd:$pos in
                 *:0) _sbl_add < <(_sbl_sandboxes) ;;
@@ -156,14 +163,14 @@ _sbl() {
                     ;;
             esac
             ;;
-        layout-view | diff | merge | remove | rm | delete | stop | logs)
+        layout-view | profile-check | diff | merge | remove | rm | delete | stop | logs)
             ((pos == 0)) && _sbl_add < <(_sbl_sandboxes)
             ;;
         completion)
             ((pos == 0)) && _sbl_add <<<$'bash\nfish'
             ;;
         help)
-            ((pos == 0)) && _sbl_add <<<$'launch\nlist\nlayout\ndiff\nmerge\nremove\nstop\nlogs\ncompletion'
+            ((pos == 0)) && _sbl_add <<<$'launch\nlist\nlayout\nprofile\ndiff\nmerge\nremove\nstop\nlogs\ncompletion'
             ;;
     esac
 }

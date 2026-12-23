@@ -8,6 +8,7 @@ mod launch;
 mod layout;
 mod list;
 mod merge;
+mod profile;
 mod remove;
 mod stop;
 mod systemd_service;
@@ -26,6 +27,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         Command::List { plain } => list::run(&store, plain),
         Command::Remove { name, force } => remove::run(&store, name, force),
         Command::Layout(command) => layout::run(&store, command),
+        Command::Profile(command) => profile::run(command),
         Command::Diff(selection) => diff::run(&store, selection),
         Command::Merge {
             selection,

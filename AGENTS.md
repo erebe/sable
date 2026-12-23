@@ -21,6 +21,7 @@ cargo test
 - `src/command/launch/`: launching a sandbox.
   - `profile/`: user-facing profile YAML (`$XDG_CONFIG_HOME/sable/profile.d/*.yaml`). Deserialization and normalization only. `import.rs` merges the partials (`profile.d/partials/*.yaml`) a profile imports into one `Profile`.
   - `launch_plan.rs`: turns a profile into a `LaunchPlan`, or reloads it on reopen.
+  - `dry_run.rs`: `sbl profile check`. Resolves and checks a profile like a launch, without the picker or automatic discovery, and owns the YAML report format.
   - `config.rs`: owns the on-disk `config.yaml` format, kept separate from profile types.
   - `inherited_env.rs`: the host variables the sandbox inherits, forwarded through the systemd service and set in an otherwise empty environment.
   - `step.rs`: the `Step` vocabulary of Bubblewrap operations, and `entry_step`, which resolves a saved entry into one.
@@ -32,6 +33,7 @@ cargo test
   - `mod.rs`: dispatches each subcommand to `view.rs`, `add.rs` or `remove.rs`.
   - `view/tree.rs`: destination tree, fold state and navigation. `view/tui.rs` draws it with Ratatui. `view/editor.rs` handles dialogs, with folder completion in `view/editor/folders.rs` and the mount type checklist in `view/filter.rs`.
   - `mount_table.rs`: resolves both saved mount groups with `launch::entry_step` and renders the plain table.
+- `src/command/profile.rs`: the `sbl profile` subcommands, printing what `launch` reports.
 - `src/utils/`: mounts discovery, Bubblewrap argument builder and session discovery.
 - `src/store.rs`: the sandbox store. The only module that knows the sandbox directory layout (`upper/`, `work/`, `.lock`, `.created`, `config.yaml`), shared with the Bash version.
 - `src/changes.rs`, `src/command/{diff,merge}.rs`: change handling.
