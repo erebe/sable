@@ -25,7 +25,8 @@ cargo test
   - `step.rs`: the `Step` vocabulary of Bubblewrap operations, and `entry_step`, which resolves a saved entry into one.
   - `mount_sequence.rs`: probes the host session and assembles the plan and session into ordered Bubblewrap steps, without touching the host. Mount-order rules and their unit tests live here.
   - `layout_file.rs`: renders the assembled steps as the read-only `$SANDBOX_LAYOUT` file that `expose_layout` adds inside the sandbox.
-  - `run.rs`: applies the steps to the `bwrap` command, runs it and fires the launch hooks.
+  - `adapter.rs`: applies steps to a `bwrap` command, the only place a step touches the host. Shared by the sandbox and its Podman service.
+  - `run.rs`: starts the Podman service if needed, runs the sandbox's `bwrap` command and fires the launch hooks.
 - `src/command/layout/`: `sbl layout` lists all saved mounts and changes only explicit entries in `config.yaml`.
   - `mod.rs`: dispatches each subcommand to `view.rs`, `add.rs` or `remove.rs`.
   - `view/tree.rs`: destination tree, fold state and navigation. `view/tui.rs` draws it with Ratatui. `view/editor.rs` handles dialogs, with folder completion in `view/editor/folders.rs` and the mount type checklist in `view/filter.rs`.

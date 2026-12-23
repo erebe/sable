@@ -4,10 +4,10 @@ use anyhow::Result;
 use std::{ffi::OsString, os::unix::process::ExitStatusExt};
 
 use super::{
+    adapter,
     launch_plan::LaunchPlan,
     mount_sequence::{self, HostSession, Identity},
     podman_service,
-    step::Step,
 };
 use crate::{
     cli::Launch,
@@ -38,9 +38,7 @@ pub(super) fn run(store: Store, args: Launch, sandbox: Sandbox, plan: LaunchPlan
     for key in systemd_service::SERVICE_MANAGER_VARIABLES {
         bwrap.remove_env(key);
     }
-    for step in steps {
-        apply(&mut bwrap, &sandbox, step)?;
-    }
+    adapter::apply_steps(&mut bwrap, &sandbox, steps)?;
     let argv = program(args.argv, plan.exec, args.shell);
     let hooks = plan.hooks;
     let target = Target::new(&store, args.name);
@@ -83,29 +81,6 @@ fn program(argv: Vec<OsString>, exec: Option<Argv>, shell: OsString) -> Vec<OsSt
         Some(exec) => exec.into_vec().into_iter().map(Into::into).collect(),
         None => vec![shell],
     }
-}
-
-/// The Bubblewrap adapter: the only place a step touches the host, by preparing
-/// overlay layers or opening a file to copy.
-pub(super) fn apply(bwrap: &mut Bwrap, sandbox: &Sandbox, step: Step) -> Result<()> {
-    match step {
-        Step::SetEnv { key, value } => bwrap.set_env(&key, value),
-        Step::ProcAndDev => bwrap.proc_and_dev(),
-        Step::Tmpfs { path, mode } => bwrap.tmpfs(&path, mode),
-        Step::Bind { kind, src, dst } => bwrap.bind_to(kind, &src, &dst),
-        Step::Dir(path) => bwrap.dir(&path),
-        Step::Symlink { target, link } => bwrap.symlink(&target, &link),
-        Step::CopyFile { src, dst, mode } => bwrap.copy_file(&src, &dst, mode)?,
-        Step::Overlay { src, dst } => {
-            // diff and merge resolve the upper tree against host paths.
-            let (upper, work) = sandbox.prepare_layers(&src)?;
-            bwrap.overlay(&src, &upper, &work, &dst);
-        }
-        Step::ReadOnlyData { data, dst } => bwrap.ro_bind_data(data.as_bytes(), &dst)?,
-        Step::UnshareNetwork => bwrap.unshare_network(),
-        Step::Chdir(path) => bwrap.chdir(&path),
-    }
-    Ok(())
 }
 
 #[cfg(test)]

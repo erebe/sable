@@ -111,7 +111,7 @@ Sable applies saved environment overrides, then sets `SANDBOX` to the sandbox di
 
 ### Podman service
 
-With `containers: true`, [`podman_service::start`](../src/command/launch/podman_service.rs) runs before the sandbox's Bubblewrap, and [`launch::run`](../src/command/launch/run.rs) drops the returned `Service` after the program exits, before it releases the lock and runs `post_stop`. The service is a second Bubblewrap sandbox, built from the same `Step`s and [`run::apply`](../src/command/launch/run.rs), but from an empty root, with an empty environment, and as root of a new user namespace (`--unshare-user --uid 0 --gid 0 --cap-add ALL`).
+With `containers: true`, [`podman_service::start`](../src/command/launch/podman_service.rs) runs before the sandbox's Bubblewrap, and [`launch::run`](../src/command/launch/run.rs) drops the returned `Service` after the program exits, before it releases the lock and runs `post_stop`. The service is a second Bubblewrap sandbox, built from the same `Step`s and [`adapter::apply_steps`](../src/command/launch/adapter.rs), but from an empty root, with an empty environment, and as root of a new user namespace (`--unshare-user --uid 0 --gid 0 --cap-add ALL`).
 
 ```mermaid
 sequenceDiagram

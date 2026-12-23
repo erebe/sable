@@ -1,5 +1,6 @@
 //! Launch a new or existing sandbox.
 
+mod adapter;
 mod config;
 mod extra;
 mod launch_plan;

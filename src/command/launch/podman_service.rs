@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{run, step::Step};
+use super::{adapter, step::Step};
 use crate::{
     store::Sandbox,
     utils::{
@@ -325,9 +325,7 @@ fn isolated_bwrap(sandbox: &Sandbox, steps: Vec<Step>) -> Result<Bwrap> {
     bwrap.unshare_user_as_root();
     // The host's variables, such as CONTAINERS_CONF, would point to files outside.
     bwrap.clear_env();
-    for step in steps {
-        run::apply(&mut bwrap, sandbox, step)?;
-    }
+    adapter::apply_steps(&mut bwrap, sandbox, steps)?;
     Ok(bwrap)
 }
 
