@@ -158,6 +158,8 @@ Both settings default to `false` and are saved with the sandbox. Without a profi
 
 The optional `env` mapping sets environment variables for the sandboxed program. Values are literal, so `$HOME` stays unexpanded. Use `KEY: ""` for an empty value. Sable always sets `SANDBOX` to the host path and `SANDBOX_NAME` to the sandbox name, overriding any profile values for these keys.
 
+The optional `inherit_env` list adds host variables to the ones every sandbox inherits, for example `inherit_env: [GOPATH, EDITOR]`. Names must be valid shell names. Variables that systemd sets for each service, such as `NOTIFY_SOCKET`, are refused.
+
 On each launch, saved assignments override the caller's environment. In both modes Sable forwards only variables with valid shell names and UTF-8 values, excluding systemd variables such as `NOTIFY_SOCKET`. It passes names, not values, on the `systemd-run` command line. **Avoid secrets in `env`** because Sable stores these values in plain text in `config.yaml` and passes them as Bubblewrap arguments.
 
 ### Describe the sandbox to its program

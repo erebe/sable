@@ -4,7 +4,10 @@
 //! the names a profile adds, pass from the caller: first through the systemd service
 //! that runs the worker, then into Bubblewrap.
 
+use anyhow::{Result, ensure};
 use std::ffi::OsString;
+
+use crate::command::systemd_service::SERVICE_MANAGER_VARIABLES;
 
 /// Identity and shell, terminal and locale, the session's sockets and the Wayland
 /// desktop. X11 is not shared with the sandbox, so its variables are left out.
@@ -43,6 +46,21 @@ pub(super) fn select(
             inherited(&name, extra).then_some((name, value))
         })
         .collect()
+}
+
+/// Check a name a profile adds to the defaults. The worker's service passes it on, so
+/// it must be a name `systemd-run` accepts, and not one the service manager sets for
+/// the worker itself.
+pub(super) fn check_name(name: &str) -> Result<()> {
+    ensure!(
+        valid_name(name),
+        "invalid environment variable name {name:?}"
+    );
+    ensure!(
+        !SERVICE_MANAGER_VARIABLES.contains(&name),
+        "{name} is set by the service manager for each service and cannot be inherited"
+    );
+    Ok(())
 }
 
 fn inherited(name: &str, extra: &[String]) -> bool {
@@ -96,6 +114,23 @@ mod tests {
             ["HOME", "LC_TIME", "GOPATH", "SSH_AUTH_SOCK"]
         );
         assert_eq!(selected[2].1, "/home/ada/go");
+    }
+
+    #[test]
+    fn profiles_cannot_add_invalid_names_or_service_manager_variables() {
+        for name in ["GOPATH", "_private", "EDITOR2"] {
+            assert!(check_name(name).is_ok(), "{name}");
+        }
+        for name in [
+            "",
+            "1BAD",
+            "BAD-NAME",
+            "BASH_FUNC_f%%",
+            "NOTIFY_SOCKET",
+            "INVOCATION_ID",
+        ] {
+            assert!(check_name(name).is_err(), "{name}");
+        }
     }
 
     #[test]

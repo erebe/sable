@@ -6,6 +6,7 @@ mod exec;
 mod extra;
 mod hide;
 mod hooks;
+mod inherit_env;
 mod layout;
 mod paths;
 
@@ -24,6 +25,7 @@ use env::EnvVariables;
 use exec::Exec;
 pub(in crate::command) use extra::{Mappings, Mount, Sources};
 pub(super) use hooks::Hooks;
+pub(super) use inherit_env::InheritEnv;
 pub(super) use layout::ProfileLayout;
 
 #[derive(Deserialize)]
@@ -50,6 +52,9 @@ pub(super) struct Profile {
     pub containers: bool,
     #[serde(default)]
     pub env: EnvVariables,
+    /// Host variables the sandbox inherits besides the defaults.
+    #[serde(default)]
+    pub inherit_env: InheritEnv,
     /// Sandbox directory to start in instead of the translated host working directory.
     #[serde(default)]
     pub ch_dir: Option<PathBuf>,
@@ -72,6 +77,7 @@ impl Default for Profile {
             expose_layout: false,
             containers: false,
             env: EnvVariables::default(),
+            inherit_env: InheritEnv::default(),
             ch_dir: None,
             exec: None,
             layout: ProfileLayout::default(),
@@ -183,6 +189,7 @@ mod tests {
 match_name: '^test$'
 expose_layout: true
 containers: true
+inherit_env: [GOPATH]
 ch_dir: ~/work
 exec: [bash, -l]
 layout:
@@ -208,6 +215,7 @@ layout:
         assert_eq!(selected, file);
         assert!(profile.expose_layout);
         assert!(profile.containers);
+        assert_eq!(profile.inherit_env.0, ["GOPATH"]);
         assert_eq!(profile.ch_dir, Some(home.path().join("work")));
         assert_eq!(profile.exec.unwrap().0.into_vec(), ["bash", "-l"]);
         assert_eq!(profile.layout.auto.root, home.path().canonicalize()?);

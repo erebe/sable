@@ -248,6 +248,7 @@ mod tests {
             expose_layout: false,
             containers: false,
             env: BTreeMap::new(),
+            inherit_env: Vec::new(),
             ch_dir: None,
             exec: None,
             hooks: Hooks::default(),

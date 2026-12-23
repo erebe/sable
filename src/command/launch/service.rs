@@ -17,7 +17,7 @@ pub(in crate::command) fn start(store: &Store, args: Launch) -> Result<()> {
     let argv = service_args(store.root(), &args.name, args.argv);
     // The worker must take its own lock; it will refuse a concurrent merge or launch.
     drop(sandbox);
-    let variables = inherited_env::select(env::vars_os(), &[]);
+    let variables = inherited_env::select(env::vars_os(), &plan.inherit_env);
     systemd_service::start(store, &args.name, args.detach, &program, &argv, variables)?;
     if args.detach {
         eprintln!(

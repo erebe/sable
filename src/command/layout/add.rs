@@ -191,6 +191,7 @@ mod tests {
             expose_layout: false,
             containers: false,
             env: Default::default(),
+            inherit_env: Vec::new(),
             ch_dir: None,
             exec: None,
             hooks: Default::default(),

@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::{
-    config, extra,
+    config, extra, inherited_env,
     profile::{self, AutoMode, AutoMount, Profile, ProfileLayout},
     validate_containers, validate_path,
 };
@@ -38,6 +38,8 @@ pub(in crate::command) struct LaunchPlan {
     pub containers: bool,
     /// Environment variables from the profile that override inherited values on each launch.
     pub env: BTreeMap<String, String>,
+    /// Host variables the sandbox inherits besides the defaults.
+    pub inherit_env: Vec<String>,
     /// Sandbox directory to start in, overriding the translated host working directory.
     pub ch_dir: Option<PathBuf>,
     /// Program and arguments to run when the command line names none: the program given
@@ -72,6 +74,9 @@ impl LaunchPlan {
             validate_path("ch_dir", dir).context("validating saved profile")?;
         }
         validate_containers(plan.containers, plan.no_net).context("validating saved profile")?;
+        for name in &plan.inherit_env {
+            inherited_env::check_name(name).context("validating saved profile")?;
+        }
         Ok((sandbox, plan))
     }
 
@@ -113,6 +118,7 @@ impl LaunchPlan {
             expose_layout: profile.expose_layout,
             containers: profile.containers,
             env: profile.env.0,
+            inherit_env: profile.inherit_env.0,
             ch_dir: profile.ch_dir,
             exec: profile.exec.map(|exec| exec.0),
             hooks: profile.hooks.into(),
