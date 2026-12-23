@@ -744,14 +744,15 @@ fn named_sandbox_round_trip() {
         success(
             f.command()
                 .current_dir(host)
-                .args(["demo", "sh", "-ec", cmd])
+                .args(["demo", "sh", "-ec", cmd, "sh"])
+                .arg(f.store.join("demo"))
                 .output()
                 .unwrap(),
         )
     };
     run(r#"
         test "$(findmnt -rn -o FSTYPE -T .)" = overlay
-        test "$SANDBOX" = "$SANDBOX_ROOT/demo"
+        test "$SANDBOX" = "$1"
         test ! -e "$SANDBOX"
         printf new > modify
         printf added > 'new file'
@@ -1065,10 +1066,12 @@ fn session_mounts_do_not_restore_the_sandbox_store() {
                     "-ec",
                     r#"
                     test -d "$XDG_RUNTIME_DIR/host"
-                    test ! -e "$SANDBOX_ROOT"
+                    test ! -e "$1"
                     test ! -e "$SANDBOX"
                 "#,
+                    "sh",
                 ])
+                .arg(&f.store)
                 .output()
                 .unwrap(),
         );
@@ -1106,17 +1109,19 @@ layout:
 
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
-fn profile_environment_is_restored_without_saving_inherited_values() {
+fn only_allowed_host_variables_and_the_profile_environment_reach_the_sandbox() {
     let f = Fixture::with_user_manager();
     let file = f.dir.path().join("env.yaml");
     fs::write(
         &file,
         r#"
 match_name: '.*'
+inherit_env: [SBL_INHERITED]
 env:
   key: "value"
   EDITOR: nvim
   SBL_TEST: override
+  LANG: C
   SBL_LITERAL: '$HOME a=b=c'
   SBL_EMPTY: ""
   SANDBOX: ignored
@@ -1128,6 +1133,9 @@ env:
         let mut cmd = f.command();
         cmd.env("SBL_TEST", inherited)
             .env("SBL_INHERITED", inherited)
+            .env("SBL_HIDDEN", inherited)
+            .env("LANG", "en_US.UTF-8")
+            .env("LC_TIME", "C.UTF-8")
             .env_remove("SBL_EMPTY")
             .arg("demo");
         if first {
@@ -1138,16 +1146,21 @@ env:
                 "sh",
                 "-ec",
                 r#"
-            test "$SANDBOX" = "$SANDBOX_ROOT/demo"
+            test "$SANDBOX" = "$1"
             test "$SANDBOX_NAME" = demo
             test "$key" = value
             test "$EDITOR" = nvim
             test "$SBL_TEST" = override
             test "$SBL_LITERAL" = '$HOME a=b=c'
             test "${SBL_EMPTY-unset}" = ''
+            test "$LANG" = C
+            test "$LC_TIME" = C.UTF-8
+            test "${SBL_HIDDEN-unset}" = unset
             printf %s "$SBL_INHERITED"
         "#,
+                "sh",
             ])
+            .arg(f.store.join("demo"))
             .output()
             .unwrap(),
         )
@@ -1799,6 +1812,7 @@ fn profile_applies_explicit_mounts_in_order() {
         &profile,
         format!(
             "match_name: '.*'
+inherit_env: [TEST_HOME]
 layout:
   extra:
     - type: tmpfs
@@ -2092,7 +2106,16 @@ printf '%s\n' LoadState=loaded "ActiveState=$active" "MainPID=$pid" \
         ("journalctl", "exit 0"),
         (
             "bwrap",
-            "test -z \"${NOTIFY_SOCKET-}${INVOCATION_ID-}\"; exit 97",
+            // The sandbox starts empty and never gets the service manager's variables.
+            r#"cleared=
+for arg do
+    case $arg in
+        --clearenv) cleared=1 ;;
+        NOTIFY_SOCKET|INVOCATION_ID) exit 1 ;;
+    esac
+done
+test -n "$cleared"
+exit 97"#,
         ),
     ] {
         let path = f.bin.join(tool);
@@ -2559,6 +2582,12 @@ fn worker_reopens_only_and_notifies_before_running_hooks() -> std::io::Result<()
     assert_eq!(&message[..n], b"STATUS=Sable: hooks");
     let argv = f.recorded_args("bwrap").unwrap();
     assert_eq!(argv[argv.len() - 4..], ["--", "printf", "$HOME", "a b"]);
+    // Bubblewrap applies environment options in order, so clearing must come first.
+    let position = |flag: &str| argv.iter().position(|arg| arg == flag);
+    assert!(
+        position("--clearenv").is_some_and(|cleared| Some(cleared) < position("--setenv")),
+        "{argv:?}"
+    );
     f.ok(&["rm", "demo"]);
     assert!(!worker()?.status.success());
     assert!(!f.store.join("demo").exists());

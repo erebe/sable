@@ -35,9 +35,8 @@ pub(super) fn run(store: Store, args: Launch, sandbox: Sandbox, plan: LaunchPlan
     };
     let steps = mount_sequence::assemble(&plan, &session, &identity)?;
     let mut bwrap = Bwrap::new();
-    for key in systemd_service::SERVICE_MANAGER_VARIABLES {
-        bwrap.remove_env(key);
-    }
+    // The steps set every variable the program gets, including the inherited ones.
+    bwrap.clear_env();
     adapter::apply_steps(&mut bwrap, &sandbox, steps)?;
     let argv = program(args.argv, plan.exec, args.shell);
     let hooks = plan.hooks;

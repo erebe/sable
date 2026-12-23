@@ -81,11 +81,6 @@ impl Bwrap {
         self.command.arg("--clearenv");
     }
 
-    /// Keep a host service variable out of the inherited environment.
-    pub(crate) fn remove_env(&mut self, key: &str) {
-        self.command.env_remove(key);
-    }
-
     pub(crate) fn set_env(&mut self, key: &str, value: impl AsRef<OsStr>) {
         self.command.arg("--setenv").arg(key).arg(value);
     }

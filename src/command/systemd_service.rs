@@ -22,8 +22,9 @@ use std::{
     process::Command,
 };
 
-/// Variables that the service manager sets for each service. The caller's values describe
-/// the caller's own service and would override the ones systemd gives the new service.
+/// Variables that the service manager sets for each service. The sandbox never inherits
+/// them: forwarded with `--setenv`, the caller's values would override the ones systemd
+/// gives the worker's service.
 pub(super) const SERVICE_MANAGER_VARIABLES: &[&str] = &[
     "INVOCATION_ID",
     "JOURNAL_STREAM",

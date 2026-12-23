@@ -6,9 +6,14 @@
 //! host, so the whole sequence is checked by unit tests without Bubblewrap.
 
 use anyhow::Result;
-use std::path::{self, Path, PathBuf};
+use std::{
+    env,
+    ffi::OsString,
+    path::{self, Path, PathBuf},
+};
 
 use super::{
+    inherited_env,
     launch_plan::LaunchPlan,
     layout_file, podman_service,
     step::{Step, entry_step},
@@ -23,6 +28,8 @@ use crate::utils::{
 /// What the current host session offers to this launch. Probed once, before
 /// anything is mounted, so the order of the launch does not depend on the host.
 pub(super) struct HostSession {
+    /// The host variables the sandbox inherits, before the profile's own values.
+    pub env: Vec<(String, OsString)>,
     /// Runtime sockets, and SSH client drop-ins when the sandbox root is the host's.
     pub layout: Layout,
     /// GPU device nodes, missing from Bubblewrap's private /dev.
@@ -52,6 +59,7 @@ impl HostSession {
             None => Some(path::absolute(".")?),
         };
         Ok(Self {
+            env: inherited_env::select(env::vars_os(), &plan.inherit_env),
             layout,
             gpu: gpu::discover(),
             dns: dns_resolver::discover(),
@@ -76,12 +84,15 @@ pub(super) fn assemble(
     session: &HostSession,
     sandbox: &Identity,
 ) -> Result<Vec<Step>> {
-    let mut steps: Vec<Step> = plan
-        .env
-        .iter()
+    // Bubblewrap starts the program with an empty environment. Later values win, so
+    // the profile overrides the host and Sable's own variables override both.
+    let inherited = session.env.iter().map(|(key, value)| (key, value.clone()));
+    let configured = plan.env.iter().map(|(key, value)| (key, value.into()));
+    let mut steps: Vec<Step> = inherited
+        .chain(configured)
         .map(|(key, value)| Step::SetEnv {
             key: key.clone(),
-            value: value.into(),
+            value,
         })
         .collect();
     steps.push(Step::SetEnv {
@@ -257,6 +268,7 @@ mod tests {
 
     fn session(entries: Vec<Entry>) -> HostSession {
         HostSession {
+            env: Vec::new(),
             layout: Layout {
                 entries,
                 excluded_roots: Vec::new(),
@@ -320,10 +332,14 @@ mod tests {
         plan.env.insert("EDITOR".into(), "nvim".into());
         plan.no_net = true;
         plan.ch_dir = Some("/home/ada/app".into());
-        let session = session(vec![entry(
+        let mut session = session(vec![entry(
             "/run/user/1000",
             EntryKind::Tmpfs { mode: Some(0o700) },
         )]);
+        session.env = vec![
+            ("HOME".into(), "/home/ada".into()),
+            ("EDITOR".into(), "vi".into()),
+        ];
 
         let tmpfs = |path: &str, mode| Step::Tmpfs {
             path: path.into(),
@@ -336,6 +352,8 @@ mod tests {
         assert_eq!(
             assemble(&plan, &session, &sandbox())?,
             [
+                env("HOME", "/home/ada"),
+                env("EDITOR", "vi"),
                 env("EDITOR", "nvim"),
                 env("SANDBOX", "/store/demo"),
                 env("SANDBOX_NAME", "demo"),
