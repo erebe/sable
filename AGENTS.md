@@ -19,7 +19,7 @@ cargo test
 
 - `src/cli/types.rs`: clap definitions. `Launch` is the default command.
 - `src/command/launch/`: launching a sandbox.
-  - `profile/`: user-facing profile YAML (`$XDG_CONFIG_HOME/sable/profile.d/*.yaml`). Deserialization and normalization only.
+  - `profile/`: user-facing profile YAML (`$XDG_CONFIG_HOME/sable/profile.d/*.yaml`). Deserialization and normalization only. `import.rs` merges the partials (`profile.d/partials/*.yaml`) a profile imports into one `Profile`.
   - `launch_plan.rs`: turns a profile into a `LaunchPlan`, or reloads it on reopen.
   - `config.rs`: owns the on-disk `config.yaml` format, kept separate from profile types.
   - `inherited_env.rs`: the host variables the sandbox inherits, forwarded through the systemd service and set in an otherwise empty environment.

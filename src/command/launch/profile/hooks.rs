@@ -18,6 +18,16 @@ pub(in crate::command::launch) struct Hooks {
     post_delete: Vec<Exec>,
 }
 
+impl Hooks {
+    /// Append `other`'s commands after these, event by event, so an imported
+    /// partial's hooks run before those of the profile importing it.
+    pub(super) fn extend(&mut self, other: Self) {
+        self.post_launch.extend(other.post_launch);
+        self.post_stop.extend(other.post_stop);
+        self.post_delete.extend(other.post_delete);
+    }
+}
+
 impl From<Hooks> for hooks::Hooks {
     fn from(profile: Hooks) -> Self {
         let argv = |commands: Vec<Exec>| commands.into_iter().map(|exec| exec.0).collect();
@@ -49,6 +59,22 @@ mod tests {
         assert!(parsed.post_stop.is_empty());
         assert_eq!(parsed.post_delete.len(), 1);
         assert_eq!(parsed.post_delete[0].as_slice(), ["cleanup"]);
+        Ok(())
+    }
+
+    #[test]
+    fn extending_appends_each_event_in_order() -> Result<()> {
+        let mut merged: Hooks = serde_saphyr::from_str("{post_launch: [a], post_delete: [c]}")?;
+        merged.extend(serde_saphyr::from_str(
+            "{post_launch: [b], post_stop: [d]}",
+        )?);
+        let merged: hooks::Hooks = merged.into();
+        fn programs(commands: &hooks::Commands) -> Vec<&str> {
+            commands.iter().map(|argv| argv.program()).collect()
+        }
+        assert_eq!(programs(&merged.post_launch), ["a", "b"]);
+        assert_eq!(programs(&merged.post_stop), ["d"]);
+        assert_eq!(programs(&merged.post_delete), ["c"]);
         Ok(())
     }
 

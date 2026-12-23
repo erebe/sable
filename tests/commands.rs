@@ -1575,6 +1575,101 @@ layout:
 }
 
 #[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn imported_partials_apply_before_the_profile_and_survive_their_removal() {
+    let f = Fixture::with_user_manager();
+    let dir = f.dir.path().join("config/sable/profile.d");
+    let partials = dir.join("partials");
+    fs::create_dir_all(&partials).unwrap();
+    let marker = |name: &str| {
+        let path = f.host.join(name);
+        fs::write(&path, name).unwrap();
+        path.display().to_string()
+    };
+    fs::write(
+        dir.join("dev.yaml"),
+        format!(
+            "match_name: '^dev$'
+import: [tool]
+env: {{SBL_OWN: own}}
+layout:
+  extra: [{{type: ro-bind, src: {}, dst: /tmp/composed/top}}]",
+            marker("own")
+        ),
+    )
+    .unwrap();
+    fs::write(
+        partials.join("tool.yaml"),
+        format!(
+            "import: [base]
+inherit_env: [SBL_INHERITED]
+env: {{SBL_SHARED: tool}}
+layout:
+  extra:
+    - {{type: ro-bind, src: {tool}, dst: /tmp/composed/top}}
+    - {{type: ro-bind, src: {tool}, dst: /tmp/composed/tool}}",
+            tool = marker("tool")
+        ),
+    )
+    .unwrap();
+    fs::write(
+        partials.join("base.yaml"),
+        "env: {SBL_SHARED: base, SBL_BASE: base}
+layout:
+  extra: [{type: tmpfs, dst: /tmp/composed}]",
+    )
+    .unwrap();
+    // A partial is never a candidate, even with a matching name.
+    fs::write(partials.join("any.yaml"), "match_name: '.*'").unwrap();
+    assert!(
+        f.ok(&["other", "test", "!", "-e", "/tmp/composed"])
+            .is_empty()
+    );
+
+    let check = r#"
+        test "$(cat /tmp/composed/top)" = own
+        test "$(cat /tmp/composed/tool)" = tool
+        test "$SBL_OWN $SBL_SHARED $SBL_BASE" = 'own tool base'
+        printf %s "$SBL_INHERITED"
+    "#;
+    let run = || {
+        success(
+            f.command()
+                .env("SBL_INHERITED", "inherited")
+                .args(["dev", "sh", "-ec", check])
+                .output()
+                .unwrap(),
+        )
+    };
+    assert_eq!(run(), "inherited");
+    // The composed profile is saved, so the partials are no longer needed.
+    fs::remove_dir_all(&partials).unwrap();
+    assert_eq!(run(), "inherited");
+}
+
+#[test]
+fn invalid_partials_stop_the_launch_before_creating_a_sandbox() {
+    let f = Fixture::new();
+    let dir = f.dir.path().join("config/sable/profile.d");
+    fs::create_dir_all(dir.join("partials")).unwrap();
+    fs::write(dir.join("dev.yaml"), "match_name: '^dev$'\nimport: [a]").unwrap();
+    for (partial, expected) in [
+        ("import: [b]", "partials/b.yaml"),
+        ("import: [a]", "import cycle: a -> a"),
+        ("containers: true", "unknown field `containers`"),
+        ("import: [../dev]", "invalid partial name"),
+    ] {
+        fs::write(dir.join("partials/a.yaml"), partial).unwrap();
+        let error = f.err(&["dev", "true"]);
+        assert!(
+            error.contains("dev.yaml") && error.contains(expected),
+            "{partial}: {error}"
+        );
+        assert!(!f.store.exists());
+    }
+}
+
+#[test]
 fn only_the_first_matching_profile_is_fully_deserialized() {
     let f = Fixture::new();
     let dir = f.dir.path().join("config/sable/profile.d");

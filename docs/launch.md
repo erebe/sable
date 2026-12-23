@@ -42,7 +42,9 @@ The [editor](../src/command/layout/view/editor.rs) waits for input without a loc
 ```mermaid
 flowchart TD
     Choice["Selected profile file"] --> Parse["Parse and normalize"]
-    Parse --> Profile["Profile"]
+    Partials["profile.d/partials/*.yaml"] -->|import| Compose["Merge imported partials"]
+    Parse --> Compose
+    Compose --> Profile["Profile"]
     Default["No automatic match"] --> Profile
     Profile -->|hide + extra| Expand["Expand paths, XDG and picker choices"]
     Expand --> Extra["extra"]
@@ -58,6 +60,7 @@ flowchart TD
 ```
 
 - [`profile::resolve`](../src/command/launch/profile/mod.rs) selects an explicit profile or scans `$XDG_CONFIG_HOME/sable/profile.d/*.yaml` in filename order. The scan reads only `match_name` into `ProfileForSelect` and skips unreadable or invalid candidates. Sable fully parses the selected file, expands supported `~` prefixes and canonicalizes `layout.auto.root`. With no match, the default is an overlay policy rooted at `/`.
+- [`import::apply`](../src/command/launch/profile/import.rs) then merges the partials the profile imports, read from `profile.d/partials/NAME.yaml` even for a profile given by path. The scan never sees that subdirectory. A `Partial` has only the fields that combine: `import`, `env`, `inherit_env`, `layout.hide`, `layout.extra` and `hooks`, so serde rejects any other field. Each partial is read and normalized once, and its errors name the chain of imports that reached it. A cycle or a missing partial stops the launch. Partials apply in depth-first post-order, each once at its first occurrence, then the profile's own fields: `extra` and `hooks` append, `hide` and `inherit_env` append without repeats. For `env`, an importer's own keys override its imports, and imports side by side must agree on the keys the importer leaves unset. The result is one `Profile`, so the rest of the plan and `config.yaml` never see imports.
 - [`extra::expand`](../src/command/launch/extra.rs) resolves explicit entries in profile order. XDG program names and [picker](../src/command/launch/picker.rs) selections become concrete paths. The plan excludes hidden paths, picker roots and the sandbox store from automatic discovery.
 - [`Mounts::discover`](../src/utils/mounts.rs) combines directory listings with `/proc/self/mountinfo`. It descends around nested mounts and exclusions so a parent mount cannot accidentally include a hidden child. The automatic policy changes only overlay-eligible directories. Other ordinary directories use read-only binds.
 

@@ -131,6 +131,8 @@ Sable looks for profiles in `$XDG_CONFIG_HOME/sable/profile.d/`, normally `~/.co
 
 Automatic selection skips unreadable files, malformed YAML and missing or invalid `match_name` values. Errors in the selected profile still stop launch, including when you select it with `-p`.
 
+A profile can build on reusable pieces with `import`. See [Compose profiles from partials](#compose-profiles-from-partials).
+
 For example, save this as `10-development.yaml` in the profile directory to select it for names like `dev-42`. Use `^` and `$` to match the whole name. A later `99-default.yaml` with `match_name: '.*'` can provide a fallback.
 
 ```yaml
@@ -411,6 +413,45 @@ layout:
 For each name, the launcher mounts the existing configuration, data, state and cache directories at their original paths. For Fish the defaults are `~/.config/fish`, `~/.local/share/fish`, `~/.local/state/fish` and `~/.cache/fish`. Absolute values of `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` override these roots.
 
 Expansion happens in place, in program order. Missing directories are skipped. To expose only one directory, use an explicit `src`.
+
+### Compose profiles from partials
+
+A partial describes one reusable piece of a sandbox, such as everything fish needs, in `profile.d/partials/NAME.yaml`. A profile lists the partials it wants in `import`, so it can stay a short, high-level description:
+
+```yaml
+# profile.d/10-development.yaml
+match_name: '^dev-[0-9]+$'
+expose_layout: true
+import: [empty-home, fish, nvim]
+layout:
+  extra:
+    - {type: overlay, user: ~/progs, dst: ~/work}
+```
+
+```yaml
+# profile.d/partials/empty-home.yaml
+layout:
+  extra:
+    - {type: tmpfs, dst: "~"}
+```
+
+```yaml
+# profile.d/partials/fish.yaml
+env: {SHELL: /usr/bin/fish}
+layout:
+  extra:
+    - {type: overlay, xdg: [fish]}
+```
+
+A partial may set `import`, `env`, `inherit_env`, `layout.hide`, `layout.extra` and `hooks`, with the same syntax as in a profile. Settings a sandbox has only once, `match_name`, `no_net`, `no_dbus`, `expose_layout`, `containers`, `ch_dir`, `exec` and `layout.auto`, belong in the profile and are rejected in a partial. Partials can import other partials. Their names are file names without `.yaml`, made of letters, digits, `_`, `-` and `.`. Sable reads partials from the profile directory, even for a profile given with `-p ./profile.yaml`, and never selects a file in `partials/` as a profile.
+
+Sable merges the imports when it creates the sandbox, in this order: each import in the order listed, after its own imports, then the importing file itself. A partial imported several times is applied once, at its first place.
+
+- `layout.extra` mounts and `hooks` commands are appended in that order, so the profile's own mounts come last and can cover or expose paths that a partial mounted.
+- `layout.hide.src` and `inherit_env` are appended, keeping only the first occurrence of each entry.
+- `env` keys set by a file override those of the partials it imports. Partials imported side by side must agree on a key that the importer leaves unset: for example, if `fish` and `nvim` set `EDITOR` to different values, set `EDITOR` in the profile that imports both.
+
+A missing partial, an import cycle or an invalid partial stops the launch before the sandbox exists, and the error lists the chain of imports. The merged result is saved in `config.yaml` like any profile, so later changes to a partial only affect new sandboxes.
 
 ## Storage and visibility
 

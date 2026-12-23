@@ -6,6 +6,7 @@ mod exec;
 mod extra;
 mod hide;
 mod hooks;
+mod import;
 mod inherit_env;
 mod layout;
 mod paths;
@@ -25,6 +26,7 @@ use env::EnvVariables;
 use exec::Exec;
 pub(in crate::command) use extra::{Mappings, Mount, Sources};
 pub(super) use hooks::Hooks;
+use import::ImportName;
 pub(super) use inherit_env::InheritEnv;
 pub(super) use layout::ProfileLayout;
 
@@ -40,6 +42,9 @@ pub(super) struct Profile {
     // ProfileForSelect handles matching. Explicit profiles must still supply a valid regex.
     #[serde(rename = "match_name", with = "serde_regex")]
     _match_name: Regex,
+    /// Partials whose fields apply before this profile's own. Empty once resolved.
+    #[serde(default)]
+    import: Vec<ImportName>,
     #[serde(default)]
     pub no_net: bool,
     #[serde(default)]
@@ -72,6 +77,7 @@ impl Default for Profile {
     fn default() -> Self {
         Self {
             _match_name: Regex::new(".*").expect("valid catch-all regex"),
+            import: Vec::new(),
             no_net: false,
             no_dbus: false,
             expose_layout: false,
@@ -92,17 +98,23 @@ pub(super) fn resolve(args: &Launch) -> Result<Option<(PathBuf, Profile)>> {
         return Ok(None);
     };
     let mut profile: Profile = read(&file)?;
-    let home = args.dirs.home.as_deref();
-    profile
-        .layout
-        .normalize(home)
-        .and_then(|()| match &mut profile.ch_dir {
-            Some(dir) => paths::resolve_path("ch_dir", dir, home),
-            None => Ok(()),
-        })
-        .and_then(|()| super::validate_containers(profile.containers, profile.no_net))
-        .with_context(|| format!("resolving profile {}", file.display()))?;
+    prepare(
+        &mut profile,
+        args.dirs.home.as_deref(),
+        args.profile_dir().as_deref(),
+    )
+    .with_context(|| format!("resolving profile {}", file.display()))?;
     Ok(Some((file, profile)))
+}
+
+/// Normalize the profile's own paths, then merge its imports and validate the result.
+fn prepare(profile: &mut Profile, home: Option<&Path>, profile_dir: Option<&Path>) -> Result<()> {
+    profile.layout.normalize(home)?;
+    if let Some(dir) = &mut profile.ch_dir {
+        paths::resolve_path("ch_dir", dir, home)?;
+    }
+    import::apply(profile, profile_dir, home)?;
+    super::validate_containers(profile.containers, profile.no_net)
 }
 
 fn select(args: &Launch) -> Result<Option<PathBuf>> {
@@ -236,6 +248,92 @@ layout:
         assert_eq!(*dst, home.path().join("work"));
         assert_eq!(xdg, &["fish"]);
         assert_eq!(mappings.src, [home.path().join("missing-file")]);
+        Ok(())
+    }
+
+    /// Launch arguments for `name` with a home and a config directory under `home`.
+    fn launch_in(home: &Path, name: &str, profile: Option<PathBuf>) -> Launch {
+        let mut args = Launch {
+            name: name.into(),
+            profile,
+            detach: false,
+            shell: Default::default(),
+            runtime_dir: None,
+            dirs: Default::default(),
+            argv: Vec::new(),
+        };
+        args.dirs.home = Some(home.to_owned());
+        args.dirs.xdg_roots = vec![home.join(".config")];
+        args
+    }
+
+    #[test]
+    fn partials_are_read_from_the_profile_directory_and_never_selected() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join(".config/sable/profile.d");
+        fs::create_dir_all(dir.join("partials"))?;
+        fs::write(
+            dir.join("dev.yaml"),
+            "match_name: '^dev$'\nimport: [fish]\nlayout: {extra: [{type: tmpfs, dst: /own}]}",
+        )?;
+        fs::write(
+            dir.join("partials/fish.yaml"),
+            "inherit_env: [FISH_FEATURES]\nlayout: {extra: [{type: tmpfs, dst: ~/.config/fish}]}",
+        )?;
+        // Only top-level files are candidates, so this one is never selected.
+        fs::write(dir.join("partials/any.yaml"), "match_name: '.*'")?;
+
+        let (_, profile) = resolve(&launch_in(home.path(), "dev", None))?.unwrap();
+        assert_eq!(profile.inherit_env.0, ["FISH_FEATURES"]);
+        let destinations = profile
+            .layout
+            .extra
+            .iter()
+            .flat_map(|mount| match mount {
+                Mount::Tmpfs { dst } => dst.clone(),
+                _ => Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            destinations,
+            [home.path().join(".config/fish"), "/own".into()]
+        );
+        assert!(resolve(&launch_in(home.path(), "other", None))?.is_none());
+
+        // A profile given by path still imports from the profile directory.
+        let local = home.path().join("local.yaml");
+        fs::write(&local, "match_name: x\nimport: [fish]")?;
+        let (_, profile) = resolve(&launch_in(home.path(), "x", Some(local)))?.unwrap();
+        assert_eq!(profile.inherit_env.0, ["FISH_FEATURES"]);
+        Ok(())
+    }
+
+    #[test]
+    fn partial_errors_name_the_profile_and_the_partial() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join(".config/sable/profile.d");
+        fs::create_dir_all(dir.join("partials"))?;
+        fs::write(
+            dir.join("partials/relative.yaml"),
+            "layout: {extra: [{type: tmpfs, dst: relative}]}",
+        )?;
+        fs::write(dir.join("partials/isolated.yaml"), "no_net: true")?;
+        for (partial, expected) in [
+            ("relative", "resolving partial relative: layout.extra[0]"),
+            ("isolated", "unknown field"),
+            ("missing", "partials/missing.yaml"),
+        ] {
+            fs::write(
+                dir.join("dev.yaml"),
+                format!("match_name: '^dev$'\nimport: [{partial}]"),
+            )?;
+            let error = resolve(&launch_in(home.path(), "dev", None))
+                .err()
+                .map(|error| format!("{error:#}"))
+                .unwrap_or_default();
+            assert!(error.contains("resolving profile"), "{error}");
+            assert!(error.contains(expected), "{partial}: {error}");
+        }
         Ok(())
     }
 }

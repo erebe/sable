@@ -29,14 +29,23 @@ impl ProfileLayout {
             root.display()
         );
 
-        if let Some(hide) = &mut self.hide {
-            paths::normalize("layout.hide.src", &mut hide.src, None)?;
-        }
-        for (index, mount) in self.extra.iter_mut().enumerate() {
-            mount
-                .normalize(home)
-                .with_context(|| format!("layout.extra[{index}]"))?;
-        }
-        Ok(())
+        normalize_explicit(self.hide.as_mut(), &mut self.extra, home)
     }
+}
+
+/// Normalize the `layout` fields that partials share with full profiles.
+pub(super) fn normalize_explicit(
+    hide: Option<&mut Hide>,
+    extra: &mut [Mount],
+    home: Option<&Path>,
+) -> Result<()> {
+    if let Some(hide) = hide {
+        paths::normalize("layout.hide.src", &mut hide.src, None)?;
+    }
+    for (index, mount) in extra.iter_mut().enumerate() {
+        mount
+            .normalize(home)
+            .with_context(|| format!("layout.extra[{index}]"))?;
+    }
+    Ok(())
 }
