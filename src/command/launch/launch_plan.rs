@@ -82,7 +82,7 @@ impl LaunchPlan {
 
     fn create_new_sandbox(store: &Store, args: &Launch) -> Result<(Sandbox, Self)> {
         // Invalid profiles and cancelled selections must leave no new sandbox behind.
-        let mut plan = match profile::resolve(args)? {
+        let mut plan = match profile::resolve(&args.name, args.profile.as_deref(), &args.dirs)? {
             Some((file, profile)) => Self::discover(profile, store.root(), &args.dirs.xdg_roots)
                 .with_context(|| format!("resolving profile {}", file.display()))?,
             None => Self::discover(Profile::default(), store.root(), &args.dirs.xdg_roots)?,

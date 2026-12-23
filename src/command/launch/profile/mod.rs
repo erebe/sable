@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::cli::Launch;
+use crate::cli::UserDirs;
 pub(super) use auto::{AutoMode, AutoMount};
 use env::EnvVariables;
 use exec::Exec;
@@ -92,18 +92,20 @@ impl Default for Profile {
     }
 }
 
-/// Return the selected profile and its filename for launch-time diagnostics.
-pub(super) fn resolve(args: &Launch) -> Result<Option<(PathBuf, Profile)>> {
-    let Some(file) = select(args)? else {
+/// Return the profile a new sandbox called `name` gets, and its filename for
+/// diagnostics: the `requested` one, or else the first whose `match_name` matches.
+pub(super) fn resolve(
+    name: &str,
+    requested: Option<&Path>,
+    dirs: &UserDirs,
+) -> Result<Option<(PathBuf, Profile)>> {
+    let profile_dir = dirs.profile_dir();
+    let Some(file) = select(name, requested, profile_dir.as_deref())? else {
         return Ok(None);
     };
     let mut profile: Profile = read(&file)?;
-    prepare(
-        &mut profile,
-        args.dirs.home.as_deref(),
-        args.profile_dir().as_deref(),
-    )
-    .with_context(|| format!("resolving profile {}", file.display()))?;
+    prepare(&mut profile, dirs.home.as_deref(), profile_dir.as_deref())
+        .with_context(|| format!("resolving profile {}", file.display()))?;
     Ok(Some((file, profile)))
 }
 
@@ -117,37 +119,36 @@ fn prepare(profile: &mut Profile, home: Option<&Path>, profile_dir: Option<&Path
     super::validate_containers(profile.containers, profile.no_net)
 }
 
-fn select(args: &Launch) -> Result<Option<PathBuf>> {
-    let dir = args.profile_dir();
-    if let Some(requested) = &args.profile {
-        return explicit_path(requested, dir.as_deref()).map(Some);
+fn select(name: &str, requested: Option<&Path>, dir: Option<&Path>) -> Result<Option<PathBuf>> {
+    if let Some(requested) = requested {
+        return explicit_path(requested, dir).map(Some);
     }
-
     let Some(dir) = dir else {
         return Ok(None);
     };
-    let entries = match fs::read_dir(&dir) {
+    // Only the first matching file needs to deserialize its layout and environment.
+    Ok(list(dir)?.into_iter().find(|file| {
+        read::<ProfileForSelect>(file).is_ok_and(|candidate| candidate.match_name.is_match(name))
+    }))
+}
+
+/// The `*.yaml` files directly in `dir`, in the order the scan tries them. A
+/// missing directory has none. Subdirectories such as `partials/` are skipped.
+fn list(dir: &Path) -> Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(None);
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => {
             return Err(err).with_context(|| format!("listing profiles in {}", dir.display()));
         }
     };
-
     let mut files = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "yaml") && path.is_file())
         .collect::<Vec<_>>();
     files.sort();
-
-    // Only the first matching file needs to deserialize its layout and environment.
-    Ok(files.into_iter().find(|file| {
-        read::<ProfileForSelect>(file)
-            .is_ok_and(|candidate| candidate.match_name.is_match(&args.name))
-    }))
+    Ok(files)
 }
 
 /// Resolve `-p` without scanning profiles or matching the sandbox name.
@@ -213,17 +214,11 @@ layout:
     - {type: file, src: ~/missing-file}
 "#,
         )?;
-        let mut args = Launch {
-            name: "test".into(),
-            profile: Some(file.clone()),
-            detach: false,
-            shell: Default::default(),
-            runtime_dir: None,
-            dirs: Default::default(),
-            argv: Vec::new(),
+        let dirs = UserDirs {
+            home: Some(home.path().to_owned()),
+            xdg_roots: Vec::new(),
         };
-        args.dirs.home = Some(home.path().to_owned());
-        let (selected, profile) = resolve(&args)?.unwrap();
+        let (selected, profile) = resolve("test", Some(&file), &dirs)?.unwrap();
         assert_eq!(selected, file);
         assert!(profile.expose_layout);
         assert!(profile.containers);
@@ -251,20 +246,12 @@ layout:
         Ok(())
     }
 
-    /// Launch arguments for `name` with a home and a config directory under `home`.
-    fn launch_in(home: &Path, name: &str, profile: Option<PathBuf>) -> Launch {
-        let mut args = Launch {
-            name: name.into(),
-            profile,
-            detach: false,
-            shell: Default::default(),
-            runtime_dir: None,
-            dirs: Default::default(),
-            argv: Vec::new(),
-        };
-        args.dirs.home = Some(home.to_owned());
-        args.dirs.xdg_roots = vec![home.join(".config")];
-        args
+    /// User directories with a home and a config directory under `home`.
+    fn dirs_in(home: &Path) -> UserDirs {
+        UserDirs {
+            home: Some(home.to_owned()),
+            xdg_roots: vec![home.join(".config")],
+        }
     }
 
     #[test]
@@ -283,7 +270,8 @@ layout:
         // Only top-level files are candidates, so this one is never selected.
         fs::write(dir.join("partials/any.yaml"), "match_name: '.*'")?;
 
-        let (_, profile) = resolve(&launch_in(home.path(), "dev", None))?.unwrap();
+        let dirs = dirs_in(home.path());
+        let (_, profile) = resolve("dev", None, &dirs)?.unwrap();
         assert_eq!(profile.inherit_env.0, ["FISH_FEATURES"]);
         let destinations = profile
             .layout
@@ -298,12 +286,12 @@ layout:
             destinations,
             [home.path().join(".config/fish"), "/own".into()]
         );
-        assert!(resolve(&launch_in(home.path(), "other", None))?.is_none());
+        assert!(resolve("other", None, &dirs)?.is_none());
 
         // A profile given by path still imports from the profile directory.
         let local = home.path().join("local.yaml");
         fs::write(&local, "match_name: x\nimport: [fish]")?;
-        let (_, profile) = resolve(&launch_in(home.path(), "x", Some(local)))?.unwrap();
+        let (_, profile) = resolve("x", Some(&local), &dirs)?.unwrap();
         assert_eq!(profile.inherit_env.0, ["FISH_FEATURES"]);
         Ok(())
     }
@@ -327,7 +315,7 @@ layout:
                 dir.join("dev.yaml"),
                 format!("match_name: '^dev$'\nimport: [{partial}]"),
             )?;
-            let error = resolve(&launch_in(home.path(), "dev", None))
+            let error = resolve("dev", None, &dirs_in(home.path()))
                 .err()
                 .map(|error| format!("{error:#}"))
                 .unwrap_or_default();

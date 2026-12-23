@@ -278,16 +278,7 @@ pub(crate) struct Launch {
     pub argv: Vec<OsString>,
 }
 
-impl Launch {
-    pub(crate) fn profile_dir(&self) -> Option<PathBuf> {
-        // XDG_CONFIG_HOME is the first of the resolved XDG roots.
-        self.dirs
-            .xdg_roots
-            .first()
-            .map(|root| root.join("sable/profile.d"))
-    }
-}
-
+/// The caller's home and XDG directories, which locate profiles and expand their paths.
 #[derive(Debug, Default)]
 pub(crate) struct UserDirs {
     pub home: Option<PathBuf>,
@@ -295,6 +286,13 @@ pub(crate) struct UserDirs {
 }
 
 impl UserDirs {
+    pub(crate) fn profile_dir(&self) -> Option<PathBuf> {
+        // XDG_CONFIG_HOME is the first of the resolved XDG roots.
+        self.xdg_roots
+            .first()
+            .map(|root| root.join("sable/profile.d"))
+    }
+
     fn from_env() -> Self {
         let home = env::var_os("HOME")
             .map(PathBuf::from)

@@ -159,19 +159,11 @@ fn check_file_destination<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::Launch;
+    use crate::cli::UserDirs;
 
     fn expand_file(file: &Path) -> Result<Layout> {
-        let args = Launch {
-            name: "test".into(),
-            profile: Some(file.to_owned()),
-            detach: false,
-            shell: Default::default(),
-            runtime_dir: None,
-            dirs: Default::default(),
-            argv: Vec::new(),
-        };
-        let (_, profile) = super::super::profile::resolve(&args)?.unwrap();
+        let (_, profile) =
+            super::super::profile::resolve("test", Some(file), &UserDirs::default())?.unwrap();
         expand(profile.layout.extra, Vec::new(), &[])
     }
 

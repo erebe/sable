@@ -3,5 +3,5 @@
 mod types;
 
 pub(crate) use types::{
-    ChangeSelection, Cli, Command, Launch, LayoutCommand, MountType, Shell, absolute_path,
+    ChangeSelection, Cli, Command, Launch, LayoutCommand, MountType, Shell, UserDirs, absolute_path,
 };
