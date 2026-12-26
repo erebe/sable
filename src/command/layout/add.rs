@@ -26,7 +26,7 @@ pub(super) fn run(
     let mut plan = launch::load_config(&sandbox)?;
     let first_added = plan.extra.entries.len();
     launch::append_mount(&mut plan.extra, mount, &[])?;
-    launch::validate_mounts(&plan.extra, &plan.mounts)?;
+    launch::validate_mounts(&plan.extra, &plan.mounts, &[])?;
     for entry in &plan.extra.entries[first_added..] {
         keep_store_hidden(entry, store.root())?;
     }

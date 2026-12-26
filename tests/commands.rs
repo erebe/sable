@@ -2265,6 +2265,77 @@ layout:
 }
 
 #[test]
+fn profile_check_names_per_sandbox_folders_without_creating_them() {
+    let f = Fixture::new();
+    let dir = f.dir.path().join("config/sable/profile.d");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("dev.yaml"),
+        "match_name: '^dev-'
+layout:
+  extra:
+    - {type: bind, src: '~/cache/${SANDBOX_NAME}', dst: '/cache/${SANDBOX_NAME}'}",
+    )
+    .unwrap();
+    let output = f
+        .command()
+        .env("HOME", &f.host)
+        .args(["profile", "check", "dev-1"])
+        .output()
+        .unwrap();
+    let report = success(output);
+    let host = f.host.display();
+    for expected in [
+        format!("    src: {host}/cache/dev-1\n    dst: /cache/dev-1\n"),
+        format!("  create:\n  - {host}/cache/dev-1\n"),
+    ] {
+        assert!(report.contains(&expected), "{expected}\n{report}");
+    }
+    assert!(!f.host.join("cache").exists());
+    assert!(!f.store.exists());
+}
+
+#[test]
+#[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
+fn per_sandbox_folders_are_created_and_bound_on_first_launch() {
+    let f = Fixture::with_user_manager();
+    let file = f.dir.path().join("cache.yaml");
+    fs::write(
+        &file,
+        r#"match_name: '.*'
+layout:
+  extra:
+    - {type: bind, src: "~/cache/${SANDBOX_NAME}", dst: /cache}
+"#,
+    )
+    .unwrap();
+    for name in ["demo", "other"] {
+        success(
+            f.command()
+                .env("HOME", &f.host)
+                .args([name, "-p"])
+                .arg(&file)
+                .args(["sh", "-ec", "printf \"$0\" > /cache/note", name])
+                .output()
+                .unwrap(),
+        );
+        let note = f.host.join("cache").join(name).join("note");
+        assert_eq!(fs::read_to_string(note).unwrap(), name);
+    }
+    // The saved config holds the concrete folder, so a reopen needs neither HOME nor the profile.
+    fs::remove_file(&file).unwrap();
+    let output = f
+        .command()
+        .env("HOME", "/different-home")
+        .args(["demo", "cat", "/cache/note"])
+        .output()
+        .unwrap();
+    assert_eq!(success(output), "demo");
+    f.ok(&["rm", "demo"]);
+    f.ok(&["rm", "other"]);
+}
+
+#[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn xdg_program_list_shares_only_existing_directories_in_profile_order() {
     let f = Fixture::with_user_manager();

@@ -10,6 +10,7 @@ mod import;
 mod inherit_env;
 mod layout;
 mod paths;
+mod sandbox_name;
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
@@ -92,15 +93,26 @@ impl Default for Profile {
     }
 }
 
-/// Return the profile a new sandbox called `name` gets, and its filename for
+impl Profile {
+    /// Replace the sandbox name placeholder in the explicit mounts, partials' included.
+    /// Returns the per-sandbox source directories that a new sandbox creates.
+    fn name_sandbox(&mut self, name: &str) -> Vec<PathBuf> {
+        self.layout
+            .extra
+            .iter_mut()
+            .flat_map(|mount| mount.name_sandbox(name))
+            .collect()
+    }
+}
+
+/// Return the profile a new sandbox called `name` gets, with its filename for
 /// diagnostics: the `requested` one, or else the first whose `match_name` matches.
 pub(super) fn resolve(
     name: &str,
     requested: Option<&Path>,
     dirs: &UserDirs,
-) -> Result<Option<(PathBuf, Profile)>> {
-    let selected = inspect(name, requested, dirs)?.selected;
-    Ok(selected.map(|resolved| (resolved.file, resolved.profile)))
+) -> Result<Option<Resolved>> {
+    Ok(inspect(name, requested, dirs)?.selected)
 }
 
 /// The outcome of profile selection for a sandbox name, as `sbl profile check` shows it.
@@ -111,11 +123,13 @@ pub(super) struct Inspection {
     pub skipped: Vec<Skipped>,
 }
 
-/// A selected profile with its imports merged.
+/// A selected profile with its imports merged and the sandbox name substituted.
 pub(super) struct Resolved {
     pub file: PathBuf,
     pub profile: Profile,
     pub composition: Composition,
+    /// Sources named after the sandbox, created with a new sandbox if missing.
+    pub created_dirs: Vec<PathBuf>,
 }
 
 /// A profile file the scan passed over because it could not read its `match_name`.
@@ -128,12 +142,15 @@ pub(in crate::command) struct Skipped {
 /// skipped and how imports were merged.
 pub(super) fn inspect(name: &str, requested: Option<&Path>, dirs: &UserDirs) -> Result<Inspection> {
     let Selection { file, skipped } = select(name, requested, dirs.profile_dir().as_deref())?;
-    let selected = file.map(|file| resolve_file(file, dirs)).transpose()?;
+    let selected = file
+        .map(|file| resolve_file(file, name, dirs))
+        .transpose()?;
     Ok(Inspection { selected, skipped })
 }
 
-/// Read and resolve the profile in `file`, whatever its `match_name`.
-pub(super) fn resolve_file(file: PathBuf, dirs: &UserDirs) -> Result<Resolved> {
+/// Read and resolve the profile in `file` for a sandbox called `name`, whatever
+/// its `match_name`.
+pub(super) fn resolve_file(file: PathBuf, name: &str, dirs: &UserDirs) -> Result<Resolved> {
     let mut profile: Profile = read(&file)?;
     let composition = prepare(
         &mut profile,
@@ -141,20 +158,23 @@ pub(super) fn resolve_file(file: PathBuf, dirs: &UserDirs) -> Result<Resolved> {
         dirs.profile_dir().as_deref(),
     )
     .with_context(|| format!("resolving profile {}", file.display()))?;
+    let created_dirs = profile.name_sandbox(name);
     Ok(Resolved {
         file,
         profile,
         composition,
+        created_dirs,
     })
 }
 
-/// Resolve the partial in `file` on its own, as a default profile that imports
-/// only it, so a partial no profile imports yet can still be checked.
-pub(super) fn resolve_partial(file: PathBuf, dirs: &UserDirs) -> Result<Resolved> {
+/// Resolve the partial in `file` on its own for a sandbox called `name`, as a
+/// default profile that imports only it, so a partial no profile imports yet can
+/// still be checked.
+pub(super) fn resolve_partial(file: PathBuf, name: &str, dirs: &UserDirs) -> Result<Resolved> {
     let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-    let name = ImportName::try_from(stem.into_owned())?;
+    let partial = ImportName::try_from(stem.into_owned())?;
     let mut profile = Profile {
-        import: vec![name],
+        import: vec![partial],
         ..Profile::default()
     };
     let composition = prepare(
@@ -162,10 +182,12 @@ pub(super) fn resolve_partial(file: PathBuf, dirs: &UserDirs) -> Result<Resolved
         dirs.home.as_deref(),
         dirs.profile_dir().as_deref(),
     )?;
+    let created_dirs = profile.name_sandbox(name);
     Ok(Resolved {
         file,
         profile,
         composition,
+        created_dirs,
     })
 }
 
@@ -337,7 +359,11 @@ layout:
             home: Some(home.path().to_owned()),
             xdg_roots: Vec::new(),
         };
-        let (selected, profile) = resolve("test", Some(&file), &dirs)?.unwrap();
+        let Resolved {
+            file: selected,
+            profile,
+            ..
+        } = resolve("test", Some(&file), &dirs)?.unwrap();
         assert_eq!(selected, file);
         assert!(profile.expose_layout);
         assert!(profile.containers);
@@ -390,7 +416,7 @@ layout:
         fs::write(dir.join("partials/any.yaml"), "match_name: '.*'")?;
 
         let dirs = dirs_in(home.path());
-        let (_, profile) = resolve("dev", None, &dirs)?.unwrap();
+        let profile = resolve("dev", None, &dirs)?.unwrap().profile;
         assert_eq!(profile.inherit_env.0, ["FISH_FEATURES"]);
         let destinations = profile
             .layout
@@ -410,8 +436,41 @@ layout:
         // A profile given by path still imports from the profile directory.
         let local = home.path().join("local.yaml");
         fs::write(&local, "match_name: x\nimport: [fish]")?;
-        let (_, profile) = resolve("x", Some(&local), &dirs)?.unwrap();
+        let profile = resolve("x", Some(&local), &dirs)?.unwrap().profile;
         assert_eq!(profile.inherit_env.0, ["FISH_FEATURES"]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_sandbox_name_replaces_its_placeholder_in_profiles_and_partials() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join(".config/sable/profile.d");
+        fs::create_dir_all(dir.join("partials"))?;
+        fs::write(
+            dir.join("dev.yaml"),
+            "match_name: '^dev-'\nimport: [cache]\nch_dir: /w/${SANDBOX_NAME}\n\
+             layout: {extra: [{type: overlay, src: '~/src/${SANDBOX_NAME}', dst: /src}]}",
+        )?;
+        fs::write(
+            dir.join("partials/cache.yaml"),
+            "layout: {extra: [{type: bind, src: '~/c/${SANDBOX_NAME}', dst: ~/.cache}]}",
+        )?;
+        let resolved = resolve("dev-1", None, &dirs_in(home.path()))?.unwrap();
+        let sources = resolved
+            .profile
+            .layout
+            .extra
+            .iter()
+            .flat_map(|mount| match mount {
+                Mount::Bind(Sources::Paths(m)) | Mount::Overlay(Sources::Paths(m)) => m.src.clone(),
+                _ => Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        let expected = [home.path().join("c/dev-1"), home.path().join("src/dev-1")];
+        assert_eq!(sources, expected);
+        assert_eq!(resolved.created_dirs, expected);
+        // Only layout.extra is named after the sandbox.
+        assert_eq!(resolved.profile.ch_dir, Some("/w/${SANDBOX_NAME}".into()));
         Ok(())
     }
 
@@ -450,9 +509,9 @@ layout:
             fs::write(dir.join(path), yaml)?;
         }
         // Imports, env conflicts and path rules hold across the example files.
-        let (file, _) = resolve("dev-42", None, &dirs_in(home.path()))?
+        let resolved = resolve("dev-42", None, &dirs_in(home.path()))?
             .context("the guide's example profile matches dev-42")?;
-        assert_eq!(file, dir.join("10-dev.yaml"));
+        assert_eq!(resolved.file, dir.join("10-dev.yaml"));
         Ok(())
     }
 

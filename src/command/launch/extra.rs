@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, ensure};
 use std::{
-    fs,
+    fs, io,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
@@ -87,7 +87,12 @@ pub(in crate::command) fn append(
 
 /// Recheck host paths on every launch. In particular, a file can now point at
 /// its own writable bind destination even if the original profile was safe.
-pub(in crate::command) fn validate(layout: &Layout, mounts: &Layout) -> Result<()> {
+/// A missing source listed in `pending` is accepted: a new sandbox would create it.
+pub(in crate::command) fn validate(
+    layout: &Layout,
+    mounts: &Layout,
+    pending: &[PathBuf],
+) -> Result<()> {
     for (index, Entry { path, kind }) in layout.entries.iter().enumerate() {
         validate_path("dst", path)?;
         let src = match kind {
@@ -99,8 +104,12 @@ pub(in crate::command) fn validate(layout: &Layout, mounts: &Layout) -> Result<(
             _ => anyhow::bail!("unexpected profile entry at {}", path.display()),
         };
         validate_path("src", src)?;
-        let meta = fs::metadata(src)
-            .with_context(|| format!("opening profile source {}", src.display()))?;
+        let meta = match fs::metadata(src) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && pending.contains(src) => {
+                continue;
+            }
+            meta => meta.with_context(|| format!("opening profile source {}", src.display()))?,
+        };
         match kind {
             EntryKind::Overlay { .. } => ensure!(
                 meta.is_dir(),
@@ -162,9 +171,44 @@ mod tests {
     use crate::cli::UserDirs;
 
     fn expand_file(file: &Path) -> Result<Layout> {
-        let (_, profile) =
+        let resolved =
             super::super::profile::resolve("test", Some(file), &UserDirs::default())?.unwrap();
-        expand(profile.layout.extra, Vec::new(), &[])
+        expand(resolved.profile.layout.extra, Vec::new(), &[])
+    }
+
+    #[test]
+    fn only_pending_sources_may_be_missing() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let missing = root.path().join("dev-1");
+        let layout = Layout {
+            entries: vec![Entry {
+                path: "/cache".into(),
+                kind: EntryKind::Bind {
+                    src: missing.clone(),
+                },
+            }],
+            excluded_roots: Vec::new(),
+        };
+        let no_mounts = Layout::default();
+        let error = validate(&layout, &no_mounts, &[]).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("opening profile source"),
+            "{error:#}"
+        );
+        validate(&layout, &no_mounts, std::slice::from_ref(&missing))?;
+        // Once created, a pending source is checked like any other.
+        fs::write(&missing, "")?;
+        let overlay = Layout {
+            entries: vec![Entry {
+                path: "/cache".into(),
+                kind: EntryKind::Overlay {
+                    src: missing.clone(),
+                },
+            }],
+            excluded_roots: Vec::new(),
+        };
+        assert!(validate(&overlay, &no_mounts, &[missing]).is_err());
+        Ok(())
     }
 
     #[test]

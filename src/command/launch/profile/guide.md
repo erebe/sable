@@ -68,7 +68,13 @@ spaces, or a list holding the program and its arguments. Each hook is a
 ## Paths
 
 - Every path is absolute or starts with `~/`, which expands to the home
-  directory. `..`, relative paths, `~user` and shell variables are rejected.
+  directory. `..`, relative paths and `~user` are rejected. Shell variables
+  are not expanded.
+- In `layout.extra` paths only, `${SANDBOX_NAME}` becomes the sandbox name:
+  `src: ~/.cache/sandboxes/${SANDBOX_NAME}` gives each sandbox its own folder.
+  A new sandbox creates a missing `overlay`, `bind` or `ro-bind` source that
+  holds it; `file` sources and `user` roots must exist. `sbl profile check NAME`
+  lists those folders under `layout.create`.
 - A bare `~` is YAML for null: write `"~"` for the home directory itself.
 - `src`, `dst`, `user` and `hide.src` accept one path or a list.
 - `src` paths are host paths. `dst` paths are sandbox paths.
@@ -180,6 +186,7 @@ layout:
   extra:
     - {type: overlay, user: ~/progs, dst: ~/work}
     - {type: bind, src: [~/.cargo, ~/.rustup]}
+    - {type: bind, src: "~/.cache/sandboxes/${SANDBOX_NAME}", dst: ~/.cache}
 hooks:
   post_stop:
     - [notify-send, 'sandbox stopped']

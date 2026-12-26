@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -69,7 +70,7 @@ impl LaunchPlan {
                 args.name
             );
         }
-        extra::validate(&plan.extra, &plan.mounts).context("validating saved profile")?;
+        extra::validate(&plan.extra, &plan.mounts, &[]).context("validating saved profile")?;
         if let Some(dir) = &plan.ch_dir {
             validate_path("ch_dir", dir).context("validating saved profile")?;
         }
@@ -82,10 +83,16 @@ impl LaunchPlan {
 
     fn create_new_sandbox(store: &Store, args: &Launch) -> Result<(Sandbox, Self)> {
         // Invalid profiles and cancelled selections must leave no new sandbox behind.
+        let xdg_roots = &args.dirs.xdg_roots;
         let mut plan = match profile::resolve(&args.name, args.profile.as_deref(), &args.dirs)? {
-            Some((file, profile)) => Self::discover(profile, store.root(), &args.dirs.xdg_roots)
-                .with_context(|| format!("resolving profile {}", file.display()))?,
-            None => Self::discover(Profile::default(), store.root(), &args.dirs.xdg_roots)?,
+            Some(resolved) => Self::discover(
+                resolved.profile,
+                &resolved.created_dirs,
+                store.root(),
+                xdg_roots,
+            )
+            .with_context(|| format!("resolving profile {}", resolved.file.display()))?,
+            None => Self::discover(Profile::default(), &[], store.root(), xdg_roots)?,
         };
         plan.exec = creation_exec(&args.argv, plan.exec.take())?;
         // A missing user manager must not leave a new sandbox behind.
@@ -95,20 +102,31 @@ impl LaunchPlan {
         Ok((sandbox, plan))
     }
 
-    fn discover(profile: Profile, store_root: &Path, xdg_roots: &[PathBuf]) -> Result<Self> {
+    /// Turn the profile into the plan to save, creating the per-sandbox folders
+    /// in `created_dirs` once the picker has run, before the layout is discovered.
+    fn discover(
+        profile: Profile,
+        created_dirs: &[PathBuf],
+        store_root: &Path,
+        xdg_roots: &[PathBuf],
+    ) -> Result<Self> {
         let ProfileLayout { auto, hide, extra } = profile.layout;
         let mut extra = extra::expand(
             extra,
             hide.map(|hide| hide.src).unwrap_or_default(),
             xdg_roots,
         )?;
+        for dir in created_dirs {
+            fs::create_dir_all(dir)
+                .with_context(|| format!("creating sandbox folder {}", dir.display()))?;
+        }
         // Keep the store out of both automatic and session mounts.
         if !extra.excludes(store_root) {
             extra.excluded_roots.push(store_root.to_owned());
         }
         let mut mounts = Mounts::discover(&auto.root, &extra)?;
         apply_auto_mounts(&auto, &mut mounts)?;
-        extra::validate(&extra, &mounts)?;
+        extra::validate(&extra, &mounts, &[])?;
         Ok(Self {
             root: auto.root,
             mounts,

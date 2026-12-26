@@ -287,6 +287,20 @@ Save the profile as `profile.yaml` and adjust the paths for your machine. The la
 
 In `layout.extra`, each `src`, `dst` and `user` path must resolve to an absolute path without `..`. Sable expands a leading `~/` using the host's `HOME` when creating the sandbox. Quote `"~"` for the home directory itself because YAML treats a bare `~` as null. Shell variables and `~username` are unsupported.
 
+`${SANDBOX_NAME}` in a `layout.extra` path is replaced with the sandbox name, so a profile shared by many sandboxes can give each one its own host folder. It works anywhere in `src`, `dst` and `user`, such as `~/cache-${SANDBOX_NAME}`. Other `${...}` and a bare `$SANDBOX_NAME` stay literal, and the other path fields, such as `ch_dir` and `hide.src`, don't support it. When Sable creates a sandbox, it creates each missing `overlay`, `bind` or `ro-bind` source that contains the placeholder, with its parents. A `file` source or a `user` root must already exist. The saved config records the resulting paths, so a reopen uses the same folder and fails like any other launch if it was deleted. If a later check stops the creation, the empty folder stays. `sbl profile check NAME` lists the folders a launch would create under `layout.create`, and creates none.
+
+```yaml
+match_name: '^dev-'
+layout:
+  extra:
+    - type: bind
+      src: ~/.cache/sandboxes/${SANDBOX_NAME}
+      dst: ~/.cache
+hooks:
+  post_delete:
+    - [sh, -c, 'rm -rf ~/.cache/sandboxes/"$SANDBOX_NAME"']
+```
+
 `layout.auto.root` selects the host directory that appears as `/` in the sandbox. It defaults to `/`. Use an existing absolute directory or a path starting with `~/`. For example, with `root: /home`, the host path `/home/example` appears at `/example`. A working directory inside the root is translated the same way. Outside it, commands start at `/`.
 
 An alternate root must supply the program and its libraries, either in the directory itself or through `layout.extra`. Sable still sets up runtime filesystems and session mounts. Paths in `hide.src`, `extra.src`, `diff` and `merge` refer to the host. An explicit `dst` refers to the sandbox.

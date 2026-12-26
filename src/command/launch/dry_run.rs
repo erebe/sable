@@ -38,18 +38,12 @@ pub(in crate::command) fn dry_run(
 ) -> Result<DryRun> {
     let profile::Inspection { selected, skipped } = profile::inspect(name, requested, dirs)?;
     let report = match selected {
-        Some(profile::Resolved {
-            file,
-            profile,
-            composition,
-        }) => Report::check(Some(&file), profile, composition, &dirs.xdg_roots)
-            .with_context(|| format!("checking profile {}", file.display()))?,
-        None => Report::check(
-            None,
-            Profile::default(),
-            Composition::default(),
-            &dirs.xdg_roots,
-        )?,
+        Some(resolved) => {
+            let file = resolved.file.clone();
+            Report::check(resolved, &dirs.xdg_roots)
+                .with_context(|| format!("checking profile {}", file.display()))?
+        }
+        None => Report::check_defaults(&dirs.xdg_roots)?,
     };
     Ok(DryRun { report, skipped })
 }
@@ -60,28 +54,23 @@ pub(in crate::command) struct Checked {
     pub result: Result<()>,
 }
 
+/// The sandbox name `lint` substitutes, as it checks files without one.
+const LINT_NAME: &str = "example";
+
 /// Check every profile, then every partial on its own, so a partial no profile
 /// imports yet is checked too. Fails only if the profile directory cannot be listed.
 pub(in crate::command) fn lint(dirs: &UserDirs) -> Result<Vec<Checked>> {
     let profile::Catalog {
         profiles, partials, ..
     } = profile::catalog(dirs)?;
-    let check = |resolved: Result<profile::Resolved>| {
-        let resolved = resolved?;
-        Report::check(
-            Some(&resolved.file),
-            resolved.profile,
-            resolved.composition,
-            &dirs.xdg_roots,
-        )
-        .map(drop)
-    };
+    let check =
+        |resolved: Result<profile::Resolved>| Report::check(resolved?, &dirs.xdg_roots).map(drop);
     let profiles = profiles.into_iter().map(|file| Checked {
-        result: check(profile::resolve_file(file.clone(), dirs)),
+        result: check(profile::resolve_file(file.clone(), LINT_NAME, dirs)),
         file,
     });
     let partials = partials.into_iter().map(|file| Checked {
-        result: check(profile::resolve_partial(file.clone(), dirs)),
+        result: check(profile::resolve_partial(file.clone(), LINT_NAME, dirs)),
         file,
     });
     Ok(profiles.chain(partials).collect())
@@ -115,6 +104,9 @@ struct LayoutReport {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     hide: Vec<PathBuf>,
     extra: Vec<MountReport>,
+    /// Per-sandbox source folders that do not exist yet and that a launch creates.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    create: Vec<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -171,10 +163,32 @@ impl From<hooks::Hooks> for HooksReport {
 }
 
 impl Report {
-    fn check(
+    fn check(resolved: profile::Resolved, xdg_roots: &[PathBuf]) -> Result<Self> {
+        let profile::Resolved {
+            file,
+            profile,
+            composition,
+            created_dirs,
+        } = resolved;
+        Self::check_profile(Some(&file), profile, composition, created_dirs, xdg_roots)
+    }
+
+    /// Check the defaults a new sandbox gets when no profile matches.
+    fn check_defaults(xdg_roots: &[PathBuf]) -> Result<Self> {
+        Self::check_profile(
+            None,
+            Profile::default(),
+            Composition::default(),
+            Vec::new(),
+            xdg_roots,
+        )
+    }
+
+    fn check_profile(
         file: Option<&Path>,
         profile: Profile,
         composition: Composition,
+        mut created_dirs: Vec<PathBuf>,
         xdg_roots: &[PathBuf],
     ) -> Result<Self> {
         let own = file
@@ -200,8 +214,11 @@ impl Report {
             &composition.origins,
             &own,
             hide.clone(),
+            &created_dirs,
             xdg_roots,
         )?;
+        // A dry run creates nothing: report what the launch would create.
+        created_dirs.retain(|dir| !dir.exists());
         Ok(Self {
             profile: file.map(Path::to_owned),
             imports: composition
@@ -224,6 +241,7 @@ impl Report {
                 },
                 hide,
                 extra,
+                create: created_dirs,
             },
             hooks: hooks::Hooks::from(hooks).into(),
         })
@@ -240,6 +258,7 @@ fn check_mounts(
     origins: &[Origin],
     own: &str,
     hidden: Vec<PathBuf>,
+    created_dirs: &[PathBuf],
     xdg_roots: &[PathBuf],
 ) -> Result<Vec<MountReport>> {
     let mut layout = Layout {
@@ -263,7 +282,7 @@ fn check_mounts(
         let start = layout.entries.len();
         extra::append(&mut layout, mount, xdg_roots).with_context(context)?;
         // Earlier entries already passed, so a failure here belongs to this mount.
-        extra::validate(&layout, &no_automatic_mounts).with_context(context)?;
+        extra::validate(&layout, &no_automatic_mounts, created_dirs).with_context(context)?;
         for entry in &layout.entries[start..] {
             reports.push(MountReport::entry(entry, from.clone())?);
         }
@@ -421,6 +440,53 @@ mod tests {
     }
 
     #[test]
+    fn per_sandbox_folders_are_reported_but_never_created() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        fs::create_dir_all(home.path().join("existing/x"))?;
+        let yaml = check(
+            home.path(),
+            "layout: {extra: [{type: bind, src: '~/c/${SANDBOX_NAME}', dst: ~/.cache}, \
+             {type: ro-bind, src: '~/existing/${SANDBOX_NAME}'}]}",
+        )?;
+        let report: parsed::Report = serde_saphyr::from_str(&yaml)?;
+        let missing = home.path().join("c/x");
+        assert_eq!(
+            report.layout.extra[0].src.as_deref(),
+            Some(missing.as_path())
+        );
+        // An existing folder needs no creation.
+        assert_eq!(report.layout.create, std::slice::from_ref(&missing));
+        assert!(!missing.exists());
+
+        // Other missing sources still fail, even with the placeholder.
+        let error = check_error(
+            home.path(),
+            "layout: {extra: [{type: file, src: '~/f/${SANDBOX_NAME}'}]}",
+        );
+        assert!(error.contains("opening profile source"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn lint_checks_per_sandbox_folders_with_a_sample_name() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join(".config/sable/profile.d");
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("dev.yaml"),
+            "match_name: x\nlayout: {extra: [{type: bind, src: '~/c/${SANDBOX_NAME}'}]}",
+        )?;
+        let dirs = UserDirs {
+            home: Some(home.path().to_owned()),
+            xdg_roots: vec![home.path().join(".config")],
+        };
+        let [checked] = lint(&dirs)?.try_into().ok().context("one checked file")?;
+        checked.result?;
+        assert!(!home.path().join("c").exists());
+        Ok(())
+    }
+
+    #[test]
     fn no_match_reports_the_defaults() -> Result<()> {
         let home = tempfile::tempdir()?;
         let dirs = UserDirs {
@@ -446,6 +512,8 @@ mod tests {
         #[derive(Deserialize)]
         pub(super) struct Layout {
             pub(super) extra: Vec<Mount>,
+            #[serde(default)]
+            pub(super) create: Vec<PathBuf>,
         }
 
         #[derive(Deserialize)]
