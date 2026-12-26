@@ -1,13 +1,13 @@
 //! Identify a particular launch, not just a reusable systemd unit name.
 
-use super::unit;
+use super::{Scope, unit};
 use crate::store::Store;
 use anyhow::{Context, Result, bail, ensure};
 use std::{fs, os::unix::fs::MetadataExt, process::Command};
 
 pub(super) const HOOKS: &str = "Sable: hooks";
 
-/// The unit name is shared by all stores in a user session. Keep the identity
+/// The unit name is shared by all stores under one service manager. Keep the identity
 /// machine-readable and independent of how systemctl escapes arbitrary paths.
 fn store_id(store: &Store) -> Result<String> {
     let meta = fs::metadata(store.root())
@@ -41,16 +41,17 @@ pub(in crate::command) struct Service {
 /// absence. In particular, a hook can be running without holding the store lock.
 pub(in crate::command) fn lookup(store: &Store, name: &str) -> Result<Option<Service>> {
     let unit = unit(name);
+    let scope = Scope::current();
     let output = Command::new("systemctl")
         .args([
-            "--user",
+            scope.flag(),
             "show",
             "--all",
             "--property=LoadState,ActiveState,Description,InvocationID,MainPID,StatusText",
             &unit,
         ])
         .output()
-        .context("querying the systemd user manager with systemctl")?;
+        .context("querying the systemd service manager with systemctl")?;
     let text = std::str::from_utf8(&output.stdout).context("reading systemctl show output")?;
     if (output.status.success() || output.status.code() == Some(4))
         && text.lines().any(|line| line == "LoadState=not-found")
@@ -59,7 +60,8 @@ pub(in crate::command) fn lookup(store: &Store, name: &str) -> Result<Option<Ser
     }
     ensure!(
         output.status.success(),
-        "systemctl failed querying {unit} (a systemd user session is required): {}",
+        "systemctl failed querying {unit} ({}): {}",
+        scope.requirement(),
         String::from_utf8_lossy(&output.stderr).trim()
     );
     parse(text, &store_id(store)?).with_context(|| format!("identifying {unit}"))

@@ -2,7 +2,7 @@
 
 `sbl demo bash` and `sbl launch demo bash` take the same path through the [CLI](../src/cli/types.rs) and [command dispatcher](../src/command/mod.rs). The name `demo` identifies persistent state. Each invocation starts a **new Bubblewrap process**.
 
-The caller prepares the sandbox with [`LaunchPlan::prepare_sandbox`](../src/command/launch/launch_plan.rs). A transient systemd user service reopens it and runs [`launch::run`](../src/command/launch/run.rs). Both foreground and detached launches require a running user manager and systemd 254 or later; there is no direct fallback.
+The caller prepares the sandbox with [`LaunchPlan::prepare_sandbox`](../src/command/launch/launch_plan.rs). A transient systemd user service reopens it and runs [`launch::run`](../src/command/launch/run.rs). Both foreground and detached launches require a running user manager and systemd 254 or later; there is no direct fallback. Root has no user manager under `sudo`, so [`Scope`](../src/command/systemd_service/scope.rs) sends root's launches, lookups, stops and logs to the system manager (`--system` instead of `--user`). Each manager has its own units, so neither side sees the other's launches.
 
 ## 1. Create or reopen
 
@@ -78,12 +78,12 @@ Profiles accept a program string or an argument list. Saved `exec` and hook comm
 
 ## 3. Start the user service
 
-After local preparation, the caller releases the lock and starts `sbl-NAME.service` with [`systemd-run --user`](../src/command/systemd_service.rs). The hidden `sbl __worker` checks that it is the expected unit's main process. It calls `LaunchPlan::load_existing_sandbox`, not `prepare_sandbox`: it locks and reloads the saved plan, never recreating a sandbox removed during the handoff. The worker holds the runtime lock throughout Bubblewrap execution.
+After local preparation, the caller releases the lock and starts `sbl-NAME.service` with [`systemd-run --user`, or `--system` as root,](../src/command/systemd_service.rs). The hidden `sbl __worker` checks that it is the expected unit's main process. It calls `LaunchPlan::load_existing_sandbox`, not `prepare_sandbox`: it locks and reloads the saved plan, never recreating a sandbox removed during the handoff. The worker holds the runtime lock throughout Bubblewrap execution.
 
 Both modes preserve the working directory (`--same-dir`) and argument boundaries. Sable disables systemd's `$VARIABLE` expansion and transports non-UTF-8 arguments losslessly. [`inherited_env`](../src/command/launch/inherited_env.rs) owns the variables the sandbox inherits: a fixed allowlist plus the profile's saved `inherit_env`. Only those are forwarded, with `--setenv=NAME`, which keeps values off the command line. Values travel over D-Bus, so a non-UTF-8 value is skipped with a warning. `inherit_env` accepts only valid shell names and refuses variables that systemd sets for each service, such as `NOTIFY_SOCKET`, which would replace the worker's own.
 
 - **Foreground** adds `--wait --pty --pipe`. With three terminal streams, systemd allocates a PTY; otherwise it passes the descriptors through, preserving pipes and separate stdout and stderr. The client returns the worker's exit status. On terminal closure, SIGHUP or external cancellation, the client requests a stop of this launch only, even during startup. Keyboard input such as Ctrl-C goes through the PTY.
-- **Detached** (`-d`) requires an explicit or saved program. The caller returns once the service starts. Output goes to the user journal. Closing the terminal leaves the service running. Logging out can stop it if the user manager exits.
+- **Detached** (`-d`) requires an explicit or saved program. The caller returns once the service starts. Output goes to the user journal, or the system journal as root. Closing the terminal leaves the service running. Logging out can stop it if the user manager exits.
 
 ## 4. Build and execute the Bubblewrap command
 
@@ -145,7 +145,7 @@ Podman reads `_CONTAINERS_USERNS_CONFIGURED` and `_CONTAINERS_ROOTLESS_UID/GID` 
 
 ## 5. Identify and stop a launch
 
-The unit name is shared across stores. Its description records the store directory's device and inode, launch mode and a per-launch identifier. `systemctl --user show` supplies the description, main PID, active state, invocation ID and status text. Foreground cancellation checks the launch identifier, so a failed start cannot stop an existing unit. Sable distinguishes an absent or collected unit from a failed lookup and refuses to control unknown units or another store's launch. Stop old launches before upgrading. `sbl logs` still reads journal history by unit name, not store.
+The unit name is shared across stores. Its description records the store directory's device and inode, launch mode and a per-launch identifier. `systemctl --user show` (`--system` as root) supplies the description, main PID, active state, invocation ID and status text. Foreground cancellation checks the launch identifier, so a failed start cannot stop an existing unit. Sable distinguishes an absent or collected unit from a failed lookup and refuses to control unknown units or another store's launch. Stop old launches before upgrading. `sbl logs` still reads journal history by unit name, not store.
 
 The list tracks the service from startup (`running` for foreground, `detached` for background) through shutdown and hooks (`stopping`). Without an owned launch, a held runtime lock means `busy`, not a process to signal; a free lock means `stopped`. `list --plain` reads only the store.
 

@@ -8,7 +8,7 @@ This Rust implementation shares the Bash script's disk layout. It uses [linuxuti
 
 Use a recent stable Rust compiler, Linux with unprivileged user namespaces and OverlayFS, and a `bwrap` build with `--overlay` support. Merging also requires `rsync`.
 
-Every launch, including a foreground shell, requires systemd 254 or later with a running user manager, `systemd-run` and `systemctl`. There is no direct-launch fallback. Filesystem operations such as `sbl list --plain`, `sbl diff`, `sbl merge` and `sbl rm` without `-f` don't need the manager.
+Every launch, including a foreground shell, requires systemd 254 or later with a running user manager, `systemd-run` and `systemctl`. Root, for example under `sudo`, uses the system manager instead. There is no direct-launch fallback. Filesystem operations such as `sbl list --plain`, `sbl diff`, `sbl merge` and `sbl rm` without `-f` don't need the manager.
 
 **Before upgrading**, exit foreground sandboxes and stop detached ones with the old Sable. The new version won't stop launches it can't identify.
 
@@ -44,7 +44,7 @@ Use `sbl NAME` or `sbl launch NAME` to create or reopen a sandbox. Without a pro
 | `sbl [launch] NAME [-p NAME_OR_FILE]` | Create or reopen a sandbox and run its saved program or a shell. |
 | `sbl [launch] -d NAME [PROGRAM [ARGS...]]` | [Run in the background](#run-in-the-background) and return once the service starts. |
 | `sbl stop NAME` | [Stop a foreground or detached sandbox](#stop-a-sandbox). |
-| `sbl logs NAME [-f] [-n COUNT]` | Read the user journal for this unit name. `-f` follows new entries, `-n` limits the number of lines. |
+| `sbl logs NAME [-f] [-n COUNT]` | Read the user journal (the system journal as root) for this unit name. `-f` follows new entries, `-n` limits the number of lines. |
 | `sbl list [--plain]` or `sbl ls` | Show the sandboxes of the current store in a table to start, stop or delete them, or print their names. See [Manage sandboxes from the list](#manage-sandboxes-from-the-list). |
 | `sbl layout view NAME [--plain]` | Browse and edit saved mounts in a tree or print a table. See [Change the mounts of a sandbox](#change-the-mounts-of-a-sandbox). |
 | `sbl layout add NAME TYPE PATH [DST]` | Append an explicit mount to an existing sandbox, applied from its next launch. |
@@ -58,7 +58,7 @@ Both `diff` and `merge` accept `-f PATH` as shorthand for `--filter PATH`. Updat
 
 Only `launch` can be omitted. Use subcommands for management operations, for example `sbl list` or `sbl merge demo -y`.
 
-Every launch runs as a transient systemd user service, `sbl-NAME.service`. Sable handles profile selection, any [directory picker](#pick-directories-on-first-launch) and validation locally before starting the service. In the foreground, `sbl` waits and returns the program's exit status. It uses a pseudo-terminal if stdin, stdout and stderr are all terminals; otherwise it passes the streams through for pipes and redirection. Closing the terminal requests a stop.
+Every launch runs as a transient systemd user service, `sbl-NAME.service`. As root, it is a system service: root has no user manager under `sudo`. Sable handles profile selection, any [directory picker](#pick-directories-on-first-launch) and validation locally before starting the service. In the foreground, `sbl` waits and returns the program's exit status. It uses a pseudo-terminal if stdin, stdout and stderr are all terminals; otherwise it passes the streams through for pipes and redirection. Closing the terminal requests a stop.
 
 ### Run in the background
 
@@ -70,7 +70,7 @@ sbl logs demo -f
 sbl stop demo
 ```
 
-Detached output goes to the user journal; foreground output goes to the caller. Unit names are shared across stores for the same user, so two stores can't run the same name at once. Sable won't control another store's service, but `sbl logs` reads by name alone and can show history from other stores and earlier versions.
+Detached output goes to the user journal; foreground output goes to the caller. Unit names are shared across stores for the same user, so two stores can't run the same name at once. Root's launches live in the system manager, so `sudo sbl stop`, `sudo sbl logs` and `sudo sbl list` only see sandboxes started as root, and your own `sbl` only sees yours. Sable won't control another store's service, but `sbl logs` reads by name alone and can show history from other stores and earlier versions.
 
 ### Stop a sandbox
 
@@ -250,7 +250,7 @@ Sable runs a hook's commands in order, each one after the previous has exited. A
 - `post_stop` runs after the program and every other sandboxed process have exited, for any reason: a normal exit, a crash, Ctrl-C or `sbl stop`. Sable releases the sandbox lock first, so the hook can run `sbl diff`, `sbl merge` or `sbl rm` on the sandbox. `sbl stop`, `sbl rm -f` and the list's stop, restart and delete wait for the hook to finish before going on.
 - `post_delete` runs after `sbl rm` has deleted the sandbox.
 
-Hooks run outside the sandbox, as you, in the directory where you ran `sbl`. `post_delete` runs with the environment of `sbl rm`. `post_launch` and `post_stop` run in the launch service, with the systemd user manager's environment plus the variables the sandbox inherits. Sable adds `SABLE_HOOK` (the hook's name), `SANDBOX_NAME`, `SANDBOX` (the sandbox's host directory, already deleted for `post_delete`) and `SANDBOX_ROOT` (the store). `post_launch` also gets `SANDBOX_PID`, the host PID of the sandboxed program. `post_stop` also gets `SANDBOX_EXIT_STATUS`, the status `sbl` exits with. A hook cannot undo its event: when a command fails, Sable prints a warning and keeps its own exit status. `post_launch` and `post_stop` run in the launch service, so their output follows the program's. `post_delete` runs with the removal command.
+Hooks run outside the sandbox, as you, in the directory where you ran `sbl`. `post_delete` runs with the environment of `sbl rm`. `post_launch` and `post_stop` run in the launch service, with the systemd service manager's environment plus the variables the sandbox inherits. Sable adds `SABLE_HOOK` (the hook's name), `SANDBOX_NAME`, `SANDBOX` (the sandbox's host directory, already deleted for `post_delete`) and `SANDBOX_ROOT` (the store). `post_launch` also gets `SANDBOX_PID`, the host PID of the sandboxed program. `post_stop` also gets `SANDBOX_EXIT_STATUS`, the status `sbl` exits with. A hook cannot undo its event: when a command fails, Sable prints a warning and keeps its own exit status. `post_launch` and `post_stop` run in the launch service, so their output follows the program's. `post_delete` runs with the removal command.
 
 Like the other settings, hooks are saved in `config.yaml` when the sandbox is created and reused on reopen. Editing the profile later does not change existing sandboxes.
 
@@ -497,7 +497,7 @@ To have an LLM, such as a coding agent, write or change profiles, point it at `s
 
 ## Storage and visibility
 
-The store defaults to `/workspaces`. Set `SANDBOX_ROOT` to change it, for example to `/var/tmp/sandboxes-$UID`. Pass `--sandbox-root DIR` to override it for one invocation. Use a dedicated private directory owned by your user (mode 0700). Root may also use another user's store, so `sudo sbl` reaches that user's sandboxes; it then runs their `config.yaml` hooks and merges their upper layer as root. The launcher creates missing directories when starting a named sandbox. The backing filesystem must support OverlayFS upper layers. The store should be outside your working tree and any shared runtime directories.
+The store defaults to `/workspaces`. Set `SANDBOX_ROOT` to change it, for example to `/var/tmp/sandboxes-$UID`. Pass `--sandbox-root DIR` to override it for one invocation. Use a dedicated private directory owned by your user (mode 0700). Root may also use another user's store, so `sudo sbl` reaches that user's sandboxes; it then runs their `config.yaml` hooks and merges their upper layer as root, and launches them as system services. The launcher creates missing directories when starting a named sandbox. The backing filesystem must support OverlayFS upper layers. The store should be outside your working tree and any shared runtime directories.
 
 With the default store, `sbl demo` sets `SANDBOX=/workspaces/demo` and `SANDBOX_NAME=demo`. Under the host path, `upper/` mirrors saved changes and deletion markers. The kernel manages `work/`. With `containers: true`, `containers/` holds the Podman service's images, volumes and socket. `sbl rm` deletes its files from a mapped namespace, because they belong to your subordinate IDs. The `.created` timestamp records creation or the last successful full merge. Both implementations use `.lock` for coordination.
 

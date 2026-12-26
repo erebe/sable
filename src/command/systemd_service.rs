@@ -1,12 +1,15 @@
-//! Start and control a transient user service for each sandbox launch.
+//! Start and control a transient service for each sandbox launch, in the caller's
+//! user manager, or in the system manager for root.
 
 mod foreground;
 mod identity;
+mod scope;
 mod shutdown;
 
 use crate::store::Store;
 use anyhow::{Context, Result, ensure};
 pub(super) use identity::{Service, lookup};
+use scope::Scope;
 pub(super) use shutdown::stop_service;
 use std::{
     env,
@@ -54,7 +57,7 @@ pub(super) fn check_available(store: &Store, name: &str) -> Result<()> {
 
 /// A hidden subcommand alone must not enable an unmanaged launch.
 pub(super) fn verify_worker(store: &Store, name: &str) -> Result<()> {
-    let id = env::var("INVOCATION_ID").context("worker requires a systemd user service")?;
+    let id = env::var("INVOCATION_ID").context("worker requires a systemd service")?;
     let service = lookup(store, name)?.context("worker has no sandbox service")?;
     ensure!(
         service.invocation == id && service.main_pid == std::process::id() && !service.stopping,
@@ -79,7 +82,7 @@ pub(super) fn notify_hooks() -> Result<()> {
     Ok(())
 }
 
-/// Start `program args` as a transient user service named after the sandbox, passing it
+/// Start `program args` as a transient service named after the sandbox, passing it
 /// `variables` from the caller's environment.
 pub(super) fn start(
     store: &Store,
@@ -91,7 +94,9 @@ pub(super) fn start(
 ) -> Result<()> {
     let description = identity::description(store, detached)?;
     let variables = forwarded_variables(variables);
+    let scope = Scope::current();
     let command = start_command(
+        scope,
         &unit(name),
         &description,
         &variables,
@@ -102,15 +107,16 @@ pub(super) fn start(
     if detached {
         run(command)
     } else {
-        foreground::run(command, store, name, &description)
+        foreground::run(command, scope, store, name, &description)
     }
 }
 
 pub(super) fn logs(name: &str, follow: bool, lines: Option<u32>) -> Result<()> {
-    run(logs_command(&unit(name), follow, lines))
+    run(logs_command(Scope::current(), &unit(name), follow, lines))
 }
 
 fn start_command(
+    scope: Scope,
     unit: &str,
     description: &str,
     variables: &[String],
@@ -120,7 +126,7 @@ fn start_command(
 ) -> Command {
     let mut command = Command::new("systemd-run");
     command.args([
-        "--user",
+        scope.flag(),
         "--quiet",
         // Unload the unit even after a failure so the next launch can reuse its name.
         "--collect",
@@ -152,9 +158,9 @@ fn start_command(
     command
 }
 
-fn logs_command(unit: &str, follow: bool, lines: Option<u32>) -> Command {
+fn logs_command(scope: Scope, unit: &str, follow: bool, lines: Option<u32>) -> Command {
     let mut command = Command::new("journalctl");
-    command.args(["--user", &format!("--unit={unit}")]);
+    command.args([scope.flag(), &format!("--unit={unit}")]);
     if follow {
         command.arg("--follow");
     }
@@ -206,6 +212,7 @@ mod tests {
     #[test]
     fn start_forwards_variable_names_and_keeps_the_program_last() {
         let command = start_command(
+            Scope::User,
             "sbl-demo.service",
             "Sable sandbox demo",
             &["HOME".into(), "API_TOKEN".into()],
@@ -233,15 +240,31 @@ mod tests {
     }
 
     #[test]
+    fn root_starts_its_sandbox_in_the_system_manager() {
+        let command = start_command(
+            Scope::System,
+            "sbl-demo.service",
+            "Sable sandbox demo",
+            &[],
+            Path::new("/bin/sbl"),
+            &[],
+            false,
+        );
+        let args = args(&command);
+        assert!(args.contains(&OsStr::new("--system")));
+        assert!(!args.contains(&OsStr::new("--user")));
+    }
+
+    #[test]
     fn logs_target_the_sandbox_unit() {
-        let logs = logs_command("sbl-demo.service", false, None);
+        let logs = logs_command(Scope::User, "sbl-demo.service", false, None);
         assert_eq!(logs.get_program(), "journalctl");
         assert_eq!(args(&logs), ["--user", "--unit=sbl-demo.service"]);
-        let logs = logs_command("sbl-demo.service", true, Some(20));
+        let logs = logs_command(Scope::System, "sbl-demo.service", true, Some(20));
         assert_eq!(
             args(&logs),
             [
-                "--user",
+                "--system",
                 "--unit=sbl-demo.service",
                 "--follow",
                 "--lines=20"

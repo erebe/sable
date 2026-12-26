@@ -73,7 +73,8 @@ impl Cli {
 pub(crate) enum Command {
     /// Run a program in a sandbox (default)
     ///
-    /// Requires a systemd user session (254 or later). By default Sable waits for the
+    /// Requires a systemd user session (254 or later), or the system manager as root.
+    /// By default Sable waits for the
     /// program and requests a stop on terminal close. Use -d to run in the background.
     /// Reopening requires valid saved exec and hook commands, even with a program override.
     #[command(after_help = "Example: sbl launch demo -p development")]
@@ -135,7 +136,7 @@ pub(crate) enum Command {
         #[arg(short, long)]
         force: bool,
     },
-    /// Stop a foreground or detached sandbox through its systemd user service
+    /// Stop a foreground or detached sandbox through its systemd service
     ///
     /// Wait up to 15 s for program shutdown, then wait for hooks without a deadline.
     /// A timeout does not kill a program that ignores SIGTERM.

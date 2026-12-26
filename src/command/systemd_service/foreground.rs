@@ -1,6 +1,6 @@
 //! Keep foreground service lifetime tied to the caller, even during startup.
 
-use super::{lookup, stop_service};
+use super::{Scope, lookup, stop_service};
 use crate::store::Store;
 use anyhow::{Context, Result};
 use rustix::{
@@ -22,6 +22,7 @@ use std::{
 
 pub(super) fn run(
     mut command: Command,
+    scope: Scope,
     store: &Store,
     name: &str,
     description: &str,
@@ -34,7 +35,7 @@ pub(super) fn run(
     }
     let mut child = command
         .spawn()
-        .context("starting systemd-run (a systemd user session is required)")?;
+        .with_context(|| format!("starting systemd-run ({})", scope.requirement()))?;
     let cancelled = wait_for_event(&child, &signals)?;
     if cancelled {
         cancel(store, name, description, &mut child)?;

@@ -1,6 +1,6 @@
 //! Stop one sandbox service invocation and wait until its unit is gone.
 
-use super::{Service, lookup, unit};
+use super::{Scope, Service, lookup, unit};
 use crate::store::Store;
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -47,7 +47,7 @@ fn check_deadline(name: &str, hooks: bool, elapsed: Duration) -> Result<()> {
 
 /// Capture manager output so it cannot draw over the list table.
 fn request_stop(name: &str) -> Result<()> {
-    let output = stop_command(&unit(name))
+    let output = stop_command(Scope::current(), &unit(name))
         .output()
         .context("running systemctl stop")?;
     ensure!(
@@ -58,9 +58,9 @@ fn request_stop(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn stop_command(unit: &str) -> Command {
+fn stop_command(scope: Scope, unit: &str) -> Command {
     let mut command = Command::new("systemctl");
-    command.args(["--user", "--no-block", "stop", unit]);
+    command.args([scope.flag(), "--no-block", "stop", unit]);
     command
 }
 
@@ -77,12 +77,14 @@ mod tests {
     }
 
     #[test]
-    fn stop_targets_the_sandbox_unit() {
-        let stop = stop_command("sbl-demo.service");
-        assert_eq!(stop.get_program(), "systemctl");
-        assert_eq!(
-            stop.get_args().collect::<Vec<&OsStr>>(),
-            ["--user", "--no-block", "stop", "sbl-demo.service"]
-        );
+    fn stop_targets_the_sandbox_unit_in_the_callers_manager() {
+        for (scope, flag) in [(Scope::User, "--user"), (Scope::System, "--system")] {
+            let stop = stop_command(scope, "sbl-demo.service");
+            assert_eq!(stop.get_program(), "systemctl");
+            assert_eq!(
+                stop.get_args().collect::<Vec<&OsStr>>(),
+                [flag, "--no-block", "stop", "sbl-demo.service"]
+            );
+        }
     }
 }
