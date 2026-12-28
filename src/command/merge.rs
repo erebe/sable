@@ -11,6 +11,7 @@ use std::{
     time::SystemTime,
 };
 
+use super::changes_view::{self, Source};
 use crate::{
     changes::{self, Change, Op, metadata},
     cli::ChangeSelection,
@@ -29,6 +30,9 @@ pub(super) fn run(
     if pending.changes.is_empty() {
         println!("nothing to merge");
         return Ok(());
+    }
+    if !yes && io::stdin().is_terminal() && io::stdout().is_terminal() {
+        return browse(store, &selection, &mut merger, force);
     }
     pending.refuse_conflicts()?;
     if !yes {
@@ -58,6 +62,24 @@ pub(super) fn run(
     Ok(())
 }
 
+/// Merge from the change browser, then report what it merged.
+fn browse(
+    store: &Store,
+    selection: &ChangeSelection,
+    merger: &mut Merger,
+    force: bool,
+) -> Result<()> {
+    let source = Source::Merge { merger, force };
+    let merged = changes_view::browse(store, &selection.name, &selection.filter, source)?;
+    if merged > 0 {
+        println!(
+            "merged {merged} change(s). Saved overlay retained at {}",
+            merger.sandbox.path().display()
+        );
+    }
+    Ok(())
+}
+
 /// A locked sandbox whose changes can be merged, in parts or all at once.
 pub(super) struct Merger {
     sandbox: Sandbox,
@@ -66,6 +88,7 @@ pub(super) struct Merger {
 }
 
 /// The changes under a filter, as scanned and checked before asking to merge them.
+#[derive(Debug)]
 pub(super) struct Pending {
     pub filter: PathBuf,
     pub changes: Vec<Change>,
@@ -99,6 +122,11 @@ impl Merger {
             store_root: store.root().to_owned(),
             sandbox,
         })
+    }
+
+    /// The sandbox's upper layer, where its changes are saved.
+    pub(super) fn upper(&self) -> PathBuf {
+        self.sandbox.upper()
     }
 
     /// Scan the changes under `filter` and check that they can be applied. Forcing

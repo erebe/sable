@@ -1,0 +1,536 @@
+//! Draw the change tree and run the browser's steps until the user quits.
+
+use super::{
+    Source, load,
+    model::{Entry, PathMode},
+    pager,
+    screen::{Dialog, Locations, Mode, Screen, Step},
+};
+use crate::{
+    changes::Op,
+    command::{
+        merge::Pending,
+        tui::{
+            self, Input, Status,
+            tree::{Node, PathTree},
+        },
+    },
+    utils::display::one_line,
+};
+use anyhow::Result;
+use ratatui::{
+    DefaultTerminal, Frame,
+    layout::{Constraint, Layout},
+    style::{Color, Style, Stylize},
+    text::{Line, Span, Text},
+    widgets::{Block, BorderType, Padding, Paragraph, Row, Table, TableState, Wrap},
+};
+use std::path::Path;
+
+/// Run the browser and return how many host paths it merged.
+pub(super) fn run(
+    terminal: &mut DefaultTerminal,
+    mut screen: Screen,
+    upper: &Path,
+    config: &Path,
+    mut source: Source,
+) -> Result<usize> {
+    let mut table = TableState::default();
+    loop {
+        let mut page = 1;
+        terminal.draw(|frame| page = draw(frame, &screen, &mut table))?;
+        let key = match tui::read_input()? {
+            Input::Quit => return Ok(screen.merged.len()),
+            Input::Redraw => continue,
+            Input::Paste(text) => {
+                screen.paste(&text);
+                continue;
+            }
+            Input::Key(key) => key,
+        };
+        match screen.key(key, page) {
+            Step::Stay => (),
+            Step::Quit => return Ok(screen.merged.len()),
+            Step::Rescan => match load(upper, &screen.scope, config) {
+                Ok((entries, mapping)) => {
+                    screen.reload(entries, mapping);
+                    screen.status = Some(Status::Info(format!(
+                        "{} change(s) under {}",
+                        screen.total(),
+                        screen.scope.display()
+                    )));
+                }
+                Err(error) => screen.status = Some(Status::error(&error)),
+            },
+            Step::View(changes) => {
+                if let Err(error) = tui::suspend(terminal, || pager::show(upper, &changes))? {
+                    screen.status = Some(Status::error(&error));
+                }
+            }
+            Step::Merge(filter) => {
+                if let Source::Merge { merger, force } = &source {
+                    match merger.pending(&filter, *force) {
+                        Ok(pending) => screen.ask(pending),
+                        Err(error) => screen.status = Some(Status::error(&error)),
+                    }
+                }
+            }
+            Step::Commit { pending, force } => {
+                if let Source::Merge {
+                    merger,
+                    force: forced,
+                } = &mut source
+                {
+                    let result = merger
+                        .recheck(&pending, force || *forced)
+                        .and_then(|()| merger.commit(&pending));
+                    match result {
+                        Ok(()) => screen.merged(&pending),
+                        Err(error) => screen.status = Some(Status::error(&error)),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draw the screen and return the page size for PageUp and PageDown.
+pub(super) fn draw(frame: &mut Frame, screen: &Screen, table: &mut TableState) -> usize {
+    let area = frame.area();
+    let tree = screen.tree();
+    let info = tree
+        .current()
+        .map(|node| details(screen.locate(node.path, node.item), screen))
+        .unwrap_or_default();
+    let info_height = if area.height < 10 {
+        0
+    } else {
+        u16::try_from(info.lines.len()).unwrap_or(0)
+    };
+    let [body, footer, status, help] = Layout::vertical([
+        Constraint::Min(3),
+        Constraint::Length(info_height),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    frame.render_widget(Line::from(keys(screen, area.width)).cyan(), help);
+    frame.render_widget(status_line(screen), status);
+    frame.render_widget(Paragraph::new(info).wrap(Wrap { trim: false }), footer);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().dark_gray())
+        .padding(Padding::horizontal(1))
+        .title(title(screen, area.width));
+    let page = usize::from(body.height.saturating_sub(2).max(1));
+    if tree.is_empty() {
+        frame.render_widget(
+            Paragraph::new(empty_message(screen))
+                .centered()
+                .block(block),
+            body,
+        );
+    } else {
+        let block = block.title_bottom(counter(screen, &tree).right_aligned());
+        let max_guides = usize::from(body.width.saturating_sub(26) / 3);
+        let rows = tree.visible_nodes().map(|(index, node)| {
+            Row::new([
+                Text::from(label(screen, &tree, index, node, max_guides)),
+                badge(screen, node.item),
+            ])
+        });
+        let widget = Table::new(rows, [Constraint::Fill(1), Constraint::Length(3)])
+            .block(block)
+            .highlight_symbol("▌ ")
+            .row_highlight_style(Style::new().white().bg(Color::Rgb(37, 54, 77)).bold());
+        table.select(Some(tree.selected()));
+        frame.render_stateful_widget(widget, body, table);
+    }
+    match &screen.dialog {
+        Some(Dialog::Confirm(pending)) => confirm(frame, pending),
+        Some(Dialog::Conflicts(pending)) => conflicts(frame, pending),
+        Some(Dialog::Overlays(selected)) => overlays(frame, screen, *selected),
+        None => (),
+    }
+    page
+}
+
+fn title(screen: &Screen, width: u16) -> Line<'_> {
+    let mut title = Line::default();
+    if width >= 48 {
+        title.push_span(" SABLE ".cyan().bold());
+        title.push_span(" /  ".dark_gray());
+    }
+    title.push_span(screen.name.as_str().bold());
+    title.push_span("  ·  ".dark_gray());
+    title.push_span(format!("{} ", screen.mode.label()).light_yellow().bold());
+    title.push_span("· ".dark_gray());
+    title.push_span(format!("{} ", screen.paths.label()));
+    if !screen.query.is_empty() {
+        title.push_span(format!("· filter: {} ", screen.query.as_str()).cyan());
+    }
+    title
+}
+
+fn counter(screen: &Screen, tree: &PathTree<Entry>) -> Line<'static> {
+    let ops: Vec<_> = screen.shown().map(|(_, entry)| entry.change.op).collect();
+    let mut text = format!(
+        " {} / {}  ·  {}",
+        tree.selected() + 1,
+        tree.visible_nodes().len(),
+        summary(&ops)
+    );
+    if screen.paths == PathMode::Sandbox && screen.unmounted() > 0 {
+        text.push_str(&format!(" · {} not mounted", screen.unmounted()));
+    }
+    if !screen.merged.is_empty() {
+        text.push_str(&format!(" · {} merged", screen.merged.len()));
+    }
+    text.push(' ');
+    Line::from(text)
+}
+
+fn empty_message(screen: &Screen) -> String {
+    if screen.total() == 0 {
+        format!("No changes under {}", one_line(&screen.scope))
+    } else if !screen.query.is_empty() {
+        format!("No path matches '{}' · Esc clears", screen.query.as_str())
+    } else {
+        "No change is under a saved overlay · p shows host paths".into()
+    }
+}
+
+fn status_line(screen: &Screen) -> Line<'_> {
+    if screen.prompt {
+        return Line::from(vec![
+            " / ".cyan().bold(),
+            screen.query.as_str().into(),
+            "▏".cyan(),
+        ]);
+    }
+    screen.status.as_ref().map(Status::line).unwrap_or_default()
+}
+
+fn keys(screen: &Screen, width: u16) -> &'static str {
+    match (screen.prompt, screen.mode, width >= 92) {
+        (true, _, _) => " type to filter  Enter keep  Esc clear",
+        (false, Mode::Diff, true) => {
+            " / filter  p host↔sandbox  o overlays  v diff  r rescan  ←→ fold  q quit"
+        }
+        (false, Mode::Diff, false) => " / filter  p paths  o overlays  v diff  q quit",
+        (false, Mode::Merge, true) => {
+            " / filter  p host↔sandbox  o overlays  v diff  m merge here  M merge all  r rescan  q quit"
+        }
+        (false, Mode::Merge, false) => " / filter  p paths  o mounts  v diff  m/M merge  q quit",
+    }
+}
+
+fn details(locations: Locations, screen: &Screen) -> Text<'static> {
+    let host = locations
+        .host
+        .as_deref()
+        .map_or_else(|| "—".into(), one_line);
+    let mut sandbox = vec![" Sandbox  ".cyan().bold()];
+    match (screen.mapping(), &locations.sandbox) {
+        (Err(error), _) => sandbox.push(format!("unavailable: {error}").red()),
+        (Ok(_), None) => sandbox.push("not mounted · no saved overlay shows this path".dark_gray()),
+        (Ok(_), Some(path)) => {
+            sandbox.push(one_line(path).into());
+            if let Some(src) = &locations.overlay {
+                sandbox.push(format!("  · overlay of {}", one_line(src)).dark_gray());
+            }
+        }
+    }
+    Text::from(vec![
+        Line::from(vec![" Host     ".cyan().bold(), host.into()]),
+        Line::from(sandbox),
+    ])
+}
+
+fn op_color(op: Op) -> Color {
+    match op {
+        Op::Add => Color::LightGreen,
+        Op::Modify => Color::LightYellow,
+        Op::Delete => Color::LightRed,
+        Op::Replace => Color::LightMagenta,
+    }
+}
+
+fn badge(screen: &Screen, item: Option<&Entry>) -> Text<'static> {
+    let Some(entry) = item else {
+        return Text::default();
+    };
+    let letter = entry.change.op.letter().to_string();
+    let line = if screen.merged.contains(entry.host()) {
+        Line::from(vec!["✓".green(), letter.dark_gray()])
+    } else {
+        Line::from(letter.fg(op_color(entry.change.op)).bold())
+    };
+    Text::from(line).right_aligned()
+}
+
+fn label(
+    screen: &Screen,
+    tree: &PathTree<Entry>,
+    index: usize,
+    node: &Node<Entry>,
+    max_guides: usize,
+) -> Line<'static> {
+    let [guides, arrow] = tui::guides(tree, index, node, max_guides);
+    let mut name = one_line(node.path.file_name().map(Path::new).unwrap_or(node.path));
+    let name: Span = match node.item {
+        None => name.dark_gray(),
+        Some(entry) => {
+            if entry.change.directory {
+                name.push('/');
+            }
+            if screen.merged.contains(entry.host()) {
+                name.dark_gray()
+            } else {
+                name.fg(op_color(entry.change.op))
+            }
+        }
+    };
+    Line::from(vec![guides, arrow, name])
+}
+
+/// How many changes of each kind, such as `1 A · 2 M`.
+fn summary(ops: &[Op]) -> String {
+    [Op::Add, Op::Modify, Op::Delete, Op::Replace]
+        .into_iter()
+        .filter_map(|op| {
+            let count = ops.iter().filter(|other| **other == op).count();
+            (count > 0).then(|| format!("{count} {}", op.letter()))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn confirm(frame: &mut Frame, pending: &Pending) {
+    let lines = vec![
+        Line::from(format!(
+            "Merge {} change(s) under {} into the host?",
+            pending.changes.len(),
+            one_line(&pending.filter)
+        )),
+        Line::from(summary(
+            &pending
+                .changes
+                .iter()
+                .map(|change| change.op)
+                .collect::<Vec<_>>(),
+        ))
+        .dark_gray(),
+    ];
+    tui::dialog(
+        frame,
+        " Merge ".yellow().bold(),
+        lines,
+        " y merge · any other key cancels ",
+        [72, 6],
+    );
+}
+
+fn conflicts(frame: &mut Frame, pending: &Pending) {
+    const SHOWN: usize = 8;
+    let mut lines = vec![Line::from(format!(
+        "{} host path(s) changed since the sandbox was created or last fully merged. \
+         Merging {} change(s) under {} overwrites them:",
+        pending.conflicts.len(),
+        pending.changes.len(),
+        one_line(&pending.filter)
+    ))];
+    lines.extend(
+        pending
+            .conflicts
+            .iter()
+            .take(SHOWN)
+            .map(|path| Line::from(format!("  {}", one_line(path))).red()),
+    );
+    if pending.conflicts.len() > SHOWN {
+        lines.push(
+            Line::from(format!("  … and {} more", pending.conflicts.len() - SHOWN)).dark_gray(),
+        );
+    }
+    let height = u16::try_from(lines.len() + 4).unwrap_or(u16::MAX);
+    tui::dialog(
+        frame,
+        " Host changed ".red().bold(),
+        lines,
+        " F merge anyway · any other key cancels ",
+        [88, height],
+    );
+}
+
+fn overlays(frame: &mut Frame, screen: &Screen, selected: usize) {
+    let Ok(mapping) = screen.mapping() else {
+        return;
+    };
+    let mut lines: Vec<Line> = mapping
+        .overlays()
+        .iter()
+        .enumerate()
+        .map(|(index, overlay)| {
+            let count = screen.count_under(&overlay.src);
+            let line = Line::from(vec![
+                if index == selected { "▌ " } else { "  " }.cyan(),
+                one_line(&overlay.dst).bold(),
+                "  →  ".dark_gray(),
+                one_line(&overlay.src).into(),
+                format!("  · {count} change(s)").dark_gray(),
+            ]);
+            if index == selected {
+                line.bg(Color::Rgb(37, 54, 77))
+            } else {
+                line
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push(Line::from("No overlay mounts in the saved layout").yellow());
+    }
+    let unmounted = screen.unmounted();
+    if unmounted > 0 {
+        lines
+            .push(Line::from(format!("  {unmounted} change(s) outside every overlay")).dark_gray());
+    }
+    lines.insert(0, Line::from("  sandbox  →  host").dark_gray());
+    let height = frame
+        .area()
+        .height
+        .saturating_sub(4)
+        .min(u16::try_from(lines.len() + 2).unwrap_or(u16::MAX));
+    // Keep the selected line on screen in a long list.
+    let visible = usize::from(height.saturating_sub(2)).max(1);
+    let scroll = (selected + 2).saturating_sub(visible);
+    let area = frame
+        .area()
+        .centered(Constraint::Max(100), Constraint::Length(height));
+    frame.render_widget(ratatui::widgets::Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0))
+            .block(
+                Block::bordered()
+                    .title(" Overlay mounts ".cyan().bold())
+                    .title_bottom(" ↑↓ move · Enter go · Esc back "),
+            ),
+        area,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::changes_view::screen::tests::{change, screen};
+    use ratatui::crossterm::event::KeyCode::*;
+
+    fn render(screen: &Screen, width: u16, height: u16) -> Result<String> {
+        let mut table = TableState::default();
+        tui::render(width, height, |frame| {
+            draw(frame, screen, &mut table);
+        })
+    }
+
+    #[test]
+    fn three_levels_are_open_and_rows_show_their_change() -> Result<()> {
+        let screen = screen(Mode::Merge);
+        let text = render(&screen, 100, 16)?;
+        assert!(text.contains("demo") && text.contains("Merge"), "{text}");
+        assert!(text.contains("README.md") && text.contains("▸ a"), "{text}");
+        assert!(!text.contains("new.rs"), "{text}");
+        assert!(text.contains("1 A · 2 M · 1 D"), "{text}");
+        assert!(
+            text.contains("m merge here") && text.contains("M merge all"),
+            "{text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn details_show_both_paths_and_the_overlay() -> Result<()> {
+        let mut screen = screen(Mode::Diff);
+        for _ in 0..3 {
+            screen.key(Down, 1);
+        }
+        let text = render(&screen, 100, 16)?;
+        assert!(text.contains("Host     /src/app/README.md"), "{text}");
+        assert!(
+            text.contains("Sandbox  /work/app/README.md  · overlay of /src/app"),
+            "{text}"
+        );
+        assert!(!text.contains("m merge here"), "{text}");
+        screen.key(Char('p'), 1);
+        let text = render(&screen, 100, 16)?;
+        assert!(
+            text.contains("sandbox paths") && text.contains("1 not mounted"),
+            "{text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_filter_prompt_and_dialogs_are_drawn() -> Result<()> {
+        let mut screen = screen(Mode::Merge);
+        screen.key(Char('/'), 1);
+        screen.paste("zzz");
+        let text = render(&screen, 100, 16)?;
+        assert!(
+            text.contains(" / zzz") && text.contains("No path matches 'zzz'"),
+            "{text}"
+        );
+        screen.key(Esc, 1);
+        screen.key(Char('o'), 1);
+        let text = render(&screen, 100, 16)?;
+        assert!(
+            text.contains("/work/app  →  /src/app  · 3 change(s)"),
+            "{text}"
+        );
+        assert!(text.contains("1 change(s) outside every overlay"), "{text}");
+        screen.key(Esc, 1);
+        screen.ask(Pending {
+            filter: "/src/app".into(),
+            changes: vec![change(Op::Modify, "/src/app/x")],
+            conflicts: vec!["/src/app/x".into()],
+        });
+        let text = render(&screen, 100, 16)?;
+        assert!(
+            text.contains("Host changed") && text.contains("F merge anyway"),
+            "{text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn merged_changes_are_marked_and_small_screens_are_safe() -> Result<()> {
+        let mut screen = screen(Mode::Merge);
+        screen.merged(&Pending {
+            filter: "/src/app/README.md".into(),
+            changes: vec![change(Op::Delete, "/src/app/README.md")],
+            conflicts: Vec::new(),
+        });
+        let text = render(&screen, 100, 16)?;
+        assert!(text.contains("✓D") && text.contains("1 merged"), "{text}");
+        render(&screen, 4, 2)?;
+        let empty = Screen::new(
+            Mode::Diff,
+            "demo",
+            Path::new("/"),
+            Vec::new(),
+            Err("broken".into()),
+        );
+        assert!(render(&empty, 60, 12)?.contains("No changes under /"));
+        Ok(())
+    }
+
+    #[test]
+    fn control_characters_in_paths_stay_on_one_line() -> Result<()> {
+        let entries = super::super::model::entries(
+            vec![change(Op::Add, "/line\nbreak")],
+            &Default::default(),
+        );
+        let screen = Screen::new(Mode::Diff, "demo", Path::new("/"), entries, Err("x".into()));
+        assert!(render(&screen, 60, 12)?.contains("line\\nbreak"));
+        Ok(())
+    }
+}

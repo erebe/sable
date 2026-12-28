@@ -1,6 +1,7 @@
 //! Dispatch CLI commands against the selected sandbox store.
 
 mod argv;
+mod changes_view;
 mod completion;
 mod diff;
 mod hooks;
@@ -29,7 +30,7 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         Command::Remove { name, force } => remove::run(&store, name, force),
         Command::Layout(command) => layout::run(&store, command),
         Command::Profile(command) => profile::run(command),
-        Command::Diff(selection) => diff::run(&store, selection),
+        Command::Diff { selection, plain } => diff::run(&store, selection, plain),
         Command::Merge {
             selection,
             force,

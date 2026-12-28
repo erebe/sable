@@ -16,7 +16,19 @@ pub(crate) enum Op {
     Replace,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+impl Op {
+    /// The letter `diff` prints before the path.
+    pub(crate) fn letter(self) -> char {
+        match self {
+            Self::Add => 'A',
+            Self::Modify => 'M',
+            Self::Delete => 'D',
+            Self::Replace => 'R',
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Change {
     pub op: Op,
     pub path: PathBuf,
@@ -25,14 +37,8 @@ pub(crate) struct Change {
 
 pub(crate) fn print(changes: &[Change]) {
     for change in changes {
-        let letter = match change.op {
-            Op::Add => 'A',
-            Op::Modify => 'M',
-            Op::Delete => 'D',
-            Op::Replace => 'R',
-        };
         let suffix = if change.directory { "/" } else { "" };
-        println!("{letter} {}{suffix}", change.path.display());
+        println!("{} {}{suffix}", change.op.letter(), change.path.display());
     }
 }
 

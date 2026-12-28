@@ -125,7 +125,7 @@ _sbl() {
             launch) opts+=' -p --profile -d --detach' ;;
             profile-check) opts+=' -p --profile --all' ;;
             list | ls | layout-view) opts+=' --plain' ;;
-            diff) opts+=' -f --filter' ;;
+            diff) opts+=' -f --filter --plain' ;;
             merge) opts+=' -f --filter -F --force -y --yes --unsafe-ignore-lock' ;;
             logs) opts+=' -f --follow -n --lines' ;;
             completion) opts+=' --print' ;;

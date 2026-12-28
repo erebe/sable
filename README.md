@@ -27,7 +27,7 @@ To try it, pick an unused sandbox name and a path in your home directory.
 "$bin" diff experiment
 ```
 
-Review the changes before deciding whether to merge. The merge command prompts before modifying the host. Removing the sandbox discards its saved overlay and leaves any previously merged changes on the host.
+Review the changes before deciding whether to merge. In a terminal, `diff` and `merge` open the [change browser](#browse-and-merge-changes); `merge` asks before modifying the host. Removing the sandbox discards its saved overlay and leaves any previously merged changes on the host.
 
 ```sh
 "$bin" merge experiment
@@ -49,8 +49,8 @@ Use `sbl NAME` or `sbl launch NAME` to create or reopen a sandbox. Without a pro
 | `sbl layout view NAME [--plain]` | Browse and edit saved mounts in a tree or print a table. See [Change the mounts of a sandbox](#change-the-mounts-of-a-sandbox). |
 | `sbl layout add NAME TYPE PATH [DST]` | Append an explicit mount to an existing sandbox, applied from its next launch. |
 | `sbl layout remove NAME DST` or `sbl layout rm NAME DST` | Remove an explicit mount by its sandbox destination, effective on the next launch. |
-| `sbl diff NAME [-f PATH]` | List added (A), modified (M), deleted (D) and replaced (R) paths under an absolute path (default `/`). A running sandbox can change during inspection. |
-| `sbl merge NAME [-f PATH] [-F] [-y] [--unsafe-ignore-lock]` | Apply changes under an absolute path (default `/`). `-F` or `--force` overrides timestamp conflicts. `-y` skips the prompt and is required without a terminal. `--unsafe-ignore-lock` merges even when the sandbox is busy (see [Merge behavior](#merge-behavior)). |
+| `sbl diff NAME [-f PATH] [--plain]` | Browse added (A), modified (M), deleted (D) and replaced (R) paths under an absolute path (default `/`) in the [change browser](#browse-and-merge-changes). With `--plain` or redirected stdin or stdout, print one change per line. A running sandbox can change during inspection. |
+| `sbl merge NAME [-f PATH] [-F] [-y] [--unsafe-ignore-lock]` | Apply changes under an absolute path (default `/`). In a terminal, pick what to merge in the [change browser](#browse-and-merge-changes). `-F` or `--force` overrides timestamp conflicts. `-y` merges everything without asking and is required without a terminal. `--unsafe-ignore-lock` merges even when the sandbox is busy (see [Merge behavior](#merge-behavior)). |
 | `sbl completion bash` or `sbl completion fish` | Install Tab completion for the shell. See [Shell completion](#shell-completion). |
 | `sbl remove NAME` or `sbl rm NAME` | Delete the saved sandbox unless it is locked. `-f` (`--force`) first [stops the launch](#stop-a-sandbox). |
 
@@ -521,6 +521,21 @@ With the default store, `sbl demo` sets `SANDBOX=/workspaces/demo` and `SANDBOX_
 - Each run gets a private, writable `$XDG_RUNTIME_DIR` (mode `0700`). The launcher mounts existing top-level host entries read-only at startup, except for `dconf` and JetBrains paths `air-ahp-*` and `jb.station.ij.*`. New top-level entries stay local to the session that creates them. Desktop applications can still change host settings through the session bus when it is shared.
 
 **Use this for filesystem experiments with trusted commands.** Programs can still read your home directory, including SSH keys, and inherit the environment variables listed in [Launch profiles](#launch-profiles), such as `SSH_AUTH_SOCK`. Host sockets, the network and GPU devices may be available. A read-only socket mount still permits communication.
+
+## Browse and merge changes
+
+With interactive stdin and stdout, `sbl diff NAME` and `sbl merge NAME` open the same browser. It shows the changed paths under the filter (default `/`) as a tree with three levels open below `/`. Each change shows its letter on the right; implicit parent directories have none. The details under the tree show the change's host path and where it appears in the sandbox, with the overlay that maps it. `sbl diff` takes no lock, so it works on a running sandbox. `sbl merge` holds the sandbox lock until you quit. Without changes, `sbl merge` prints `nothing to merge` instead.
+
+Move with `↑`/`↓`, `j`/`k`, `PgUp`/`PgDn`, `g`/`G`. `←`/`→` (or `h`/`l`) fold, open and move between levels, and `Enter` or `Space` toggles a directory. Press `q` or `Ctrl-C` to quit. `Esc` clears an active filter, then quits.
+
+- `/` filters by path as you type: a substring of the displayed path, case-insensitive unless it has an uppercase letter. Matches keep their parent directories and every branch opens. `Enter` keeps the filter, `Esc` clears it.
+- `p` switches the tree between host paths and sandbox paths, staying on the same change. Changes are saved under their host path, so a change that no saved overlay shows, for example after `sbl layout remove`, is hidden in sandbox paths and counted as `not mounted`.
+- `o` lists the overlay mounts, `sandbox → host`, with the number of changes under each source. `Enter` jumps to it in the tree.
+- `v`, or `Enter` on a file, shows the content of every change under the cursor as one unified diff, host side first. It goes through [delta](https://github.com/dandavison/delta) with your delta settings when `delta` is on `PATH`, otherwise through `$PAGER` (default `less -R`). Directories, links and special files get a one-line description. Quitting the pager returns to the tree.
+- `r` scans the sandbox again.
+- In `sbl merge`, `m` merges the subtree under the cursor, like `-f PATH`, and `M` merges everything under the command's filter. A directory above the filter merges only the filter. In sandbox paths, `m` needs one host directory that holds all the changes under the cursor; otherwise press `p`. Each merge first shows how many changes it applies: press `y` to merge or any other key to cancel. When host paths changed since the baseline, it lists them instead: press `F` to merge anyway, or pass `-F` to skip the check. Merged changes show `✓`: the saved overlay keeps them, so a later scan still lists them. On quit, `sbl merge` prints how many paths it merged.
+
+Each merge from the browser follows the same rules as `sbl merge -f PATH`, described below.
 
 ## Merge behavior
 

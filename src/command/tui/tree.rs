@@ -115,14 +115,28 @@ impl<'a, T> PathTree<'a, T> {
             .unwrap_or_else(|| position.selected.min(self.visible.len().saturating_sub(1)));
     }
 
+    /// Open every branch, so that all rows a filter kept are on screen.
+    pub(in crate::command) fn unfold_all(&mut self) {
+        for node in &mut self.nodes {
+            node.folded = false;
+        }
+        self.rebuild_visible();
+    }
+
     /// Move the cursor to the first item matching `wanted`, unfolding its parents.
     /// Returns whether one matched.
     pub(in crate::command) fn select_item(&mut self, wanted: impl Fn(&T) -> bool) -> bool {
-        let Some(index) = self
-            .nodes
-            .iter()
-            .position(|node| node.item.is_some_and(&wanted))
-        else {
+        self.select(|node| node.item.is_some_and(&wanted))
+    }
+
+    /// Move the cursor to the row of `path`, unfolding its parents. Returns whether
+    /// the tree has that row.
+    pub(in crate::command) fn select_path(&mut self, path: &Path) -> bool {
+        self.select(|node| node.path == path)
+    }
+
+    fn select(&mut self, wanted: impl Fn(&Node<'a, T>) -> bool) -> bool {
+        let Some(index) = self.nodes.iter().position(wanted) else {
             return false;
         };
         let mut parent = self.nodes[index].parent;
@@ -133,6 +147,15 @@ impl<'a, T> PathTree<'a, T> {
         self.rebuild_visible();
         self.selected = self.visible.partition_point(|&i| i < index);
         true
+    }
+
+    /// Unfold the branch under the cursor, so that its children show.
+    pub(in crate::command) fn open_current(&mut self) {
+        if let Some(index) = self.current_index()
+            && self.nodes[index].folded
+        {
+            self.toggle(index);
+        }
     }
 
     /// The cursor's position among the visible rows.
@@ -162,6 +185,13 @@ impl<'a, T> PathTree<'a, T> {
         std::iter::successors(node.parent.map(|index| &self.nodes[index]), |node| {
             node.parent.map(|index| &self.nodes[index])
         })
+    }
+
+    /// The items of a node and of all its descendants, including hidden ones.
+    pub(in crate::command) fn subtree_items(&self, index: usize) -> impl Iterator<Item = &'a T> {
+        self.nodes[index..self.nodes[index].end]
+            .iter()
+            .filter_map(|node| node.item)
     }
 
     /// Whether a node has descendants, including hidden ones.
@@ -290,13 +320,25 @@ mod tests {
     }
 
     #[test]
-    fn selecting_an_item_reveals_it() {
+    fn selecting_reveals_the_row_and_subtrees_include_hidden_items() {
         let items = paths(&["/a/b/c/d", "/a/b/c/e", "/z"]);
         let mut tree = tree(&items);
         assert!(tree.nodes[3].folded);
         assert!(tree.select_item(|path| *path == Path::new("/a/b/c/e")));
         assert_eq!(tree.current().unwrap().path, Path::new("/a/b/c/e"));
         assert!(!tree.select_item(|path| *path == Path::new("/missing")));
+        assert!(tree.select_path(Path::new("/a/b/c")));
+        tree.open_current();
+        assert!(!tree.nodes[3].folded);
+        assert!(tree.select_path(Path::new("/z")));
+        assert_eq!(tree.current().unwrap().path, Path::new("/z"));
+        assert!(!tree.select_path(Path::new("/a/x")));
+        let all: Vec<_> = tree.subtree_items(1).collect();
+        assert_eq!(all.len(), 2);
+        tree.navigate(Home, 1);
+        tree.navigate(Left, 1);
+        tree.unfold_all();
+        assert_eq!(tree.visible.len(), tree.nodes.len());
     }
 
     #[test]

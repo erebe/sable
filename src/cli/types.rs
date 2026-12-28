@@ -108,8 +108,20 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Profile(ProfileCommand),
     /// Show additions (A), modifications (M), deletions (D) and replacements (R)
-    Diff(ChangeSelection),
+    ///
+    /// In a terminal, browse them as a tree with host and sandbox paths, and read
+    /// file diffs through delta or $PAGER. Elsewhere, print one change per line.
+    Diff {
+        #[command(flatten)]
+        selection: ChangeSelection,
+        /// Print one change per line instead of opening the tree
+        #[arg(long)]
+        plain: bool,
+    },
     /// Apply a sandbox's changes to the host filesystem
+    ///
+    /// In a terminal, browse the changes as a tree and merge a subtree (m) or all of
+    /// them (M). With -y, merge everything without asking.
     Merge {
         #[command(flatten)]
         selection: ChangeSelection,

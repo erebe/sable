@@ -392,6 +392,7 @@ fn diff_filter_selects_a_directory_or_file_and_defaults_to_root() {
     assert_eq!(diff(&format!("{base}/missing")), "");
     assert_eq!(diff("/"), format!("{subtree}A {base}/project-old\n"));
     assert_eq!(f.ok(&["diff", "demo"]), diff("/"));
+    assert_eq!(f.ok(&["diff", "demo", "--plain"]), diff("/"));
 }
 
 #[test]
