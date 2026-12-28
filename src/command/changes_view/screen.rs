@@ -17,6 +17,7 @@ use crate::{
             tree::{PathTree, Position},
         },
     },
+    store::Lock,
 };
 use ratatui::crossterm::event::KeyCode;
 use std::{
@@ -27,7 +28,8 @@ use std::{
 /// What the browser may do with the changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
-    /// `sbl diff`: read-only, without the sandbox lock.
+    /// `sbl diff`: reads without the sandbox lock, and opens the sandbox only
+    /// while it merges.
     Diff,
     /// `sbl merge`: holds the lock and merges on request.
     Merge,
@@ -88,6 +90,11 @@ pub(super) struct Screen {
     pub merged: HashSet<PathBuf>,
     pub dialog: Option<Dialog>,
     pub status: Option<Status>,
+    /// Merge over host paths changed since the baseline, like `-F`.
+    pub force: bool,
+    /// How a merge from `sbl diff` treats a busy lock. `sbl merge` already
+    /// opened the sandbox, so it ignores this.
+    pub lock: Lock,
 }
 
 impl Screen {
@@ -112,6 +119,10 @@ impl Screen {
             merged: HashSet::new(),
             dialog: None,
             status: None,
+            // Reviewing in the browser replaces the checks these skip, so they
+            // start on; the confirmation shows both before every merge.
+            force: true,
+            lock: Lock::IgnoreBusy,
         }
     }
 
@@ -214,6 +225,8 @@ impl Screen {
             }
             Char('m') => return self.merge_here(),
             Char('M') => return self.merge(self.scope.clone()),
+            Char('F') => self.toggle_force(),
+            Char('L') => self.toggle_lock(),
             code => self.with_tree(|tree| tree.navigate(code, page)),
         }
         Step::Stay
@@ -341,6 +354,38 @@ impl Screen {
         }
     }
 
+    fn toggle_force(&mut self) {
+        self.force = !self.force;
+        self.status = Some(Status::Info(
+            if self.force {
+                "Force on · merges overwrite host paths changed since the baseline"
+            } else {
+                "Force off · merges stop at host paths changed since the baseline"
+            }
+            .into(),
+        ));
+    }
+
+    fn toggle_lock(&mut self) {
+        let message = match (self.mode, self.lock) {
+            (Mode::Merge, _) => "sbl merge opened the sandbox, so its lock is already set",
+            (Mode::Diff, Lock::IgnoreBusy) => {
+                self.lock = Lock::Required;
+                "Lock required · merges fail while the sandbox runs"
+            }
+            (Mode::Diff, Lock::Required) => {
+                self.lock = Lock::IgnoreBusy;
+                "Lock ignored · merges copy from a running sandbox"
+            }
+        };
+        self.status = Some(Status::Info(message.into()));
+    }
+
+    /// Where a host path appears in the sandbox, if one overlay shows it.
+    pub(super) fn sandbox_of(&self, host: &Path) -> Option<PathBuf> {
+        self.translate(host, PathMode::Host)
+    }
+
     /// The same directory in the other path mode, if an overlay shows it.
     fn translate(&self, path: &Path, from: PathMode) -> Option<PathBuf> {
         let mapping = self.mapping().ok()?;
@@ -422,13 +467,6 @@ impl Screen {
 
     /// Never merge beyond `--filter`: a directory above it merges just the filter.
     fn merge(&mut self, host: PathBuf) -> Step {
-        if self.mode == Mode::Diff {
-            self.status = Some(Status::Info(format!(
-                "Diff is read-only · sbl merge {} merges",
-                self.name
-            )));
-            return Step::Stay;
-        }
         if self.scope.starts_with(&host) {
             Step::Merge(self.scope.clone())
         } else {
@@ -563,10 +601,44 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn diff_mode_refuses_to_merge() {
+    fn diff_mode_merges_within_the_filter() {
         let mut screen = screen(Mode::Diff);
-        assert!(matches!(screen.key(Char('M'), 1), Step::Stay));
-        assert!(matches!(&screen.status, Some(Status::Info(text)) if text.contains("read-only")));
+        screen.scope = "/src".into();
+        let Step::Merge(path) = screen.key(Char('M'), 1) else {
+            panic!("expected a merge");
+        };
+        assert_eq!(path, Path::new("/src"));
+    }
+
+    #[test]
+    fn f_and_l_toggle_force_and_the_lock() {
+        let mut screen = screen(Mode::Diff);
+        assert!(screen.force && screen.lock == Lock::IgnoreBusy);
+        screen.key(Char('F'), 1);
+        screen.key(Char('L'), 1);
+        assert!(!screen.force && screen.lock == Lock::Required);
+        screen.key(Char('F'), 1);
+        screen.key(Char('L'), 1);
+        assert!(screen.force && screen.lock == Lock::IgnoreBusy);
+        // F still means "merge anyway" inside the conflicts dialog.
+        screen.ask(Pending {
+            filter: "/src".into(),
+            changes: vec![change(Op::Modify, "/src/app/x")],
+            conflicts: vec!["/src/app/x".into()],
+        });
+        assert!(matches!(
+            screen.key(Char('F'), 1),
+            Step::Commit { force: true, .. }
+        ));
+        assert!(screen.force);
+    }
+
+    #[test]
+    fn merge_mode_keeps_the_lock_it_was_opened_with() {
+        let mut screen = screen(Mode::Merge);
+        screen.key(Char('L'), 1);
+        assert!(screen.lock == Lock::IgnoreBusy);
+        assert!(matches!(&screen.status, Some(Status::Info(text)) if text.contains("sbl merge")));
     }
 
     #[test]

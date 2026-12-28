@@ -109,8 +109,10 @@ pub(crate) enum Command {
     Profile(ProfileCommand),
     /// Show additions (A), modifications (M), deletions (D) and replacements (R)
     ///
-    /// In a terminal, browse them as a tree with host and sandbox paths, and read
-    /// file diffs through delta or $PAGER. Elsewhere, print one change per line.
+    /// In a terminal, browse them as a tree with host and sandbox paths, read file
+    /// diffs through delta or $PAGER, and merge a subtree (m) or all of them (M)
+    /// after confirming. Force (F) and ignoring a busy lock (L) start on.
+    /// Elsewhere, print one change per line.
     Diff {
         #[command(flatten)]
         selection: ChangeSelection,

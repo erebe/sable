@@ -9,12 +9,13 @@ use super::{
 use crate::{
     changes::Op,
     command::{
-        merge::Pending,
+        merge::{Merger, Pending},
         tui::{
             self, Input, Status,
             tree::{Node, PathTree},
         },
     },
+    store::{Lock, Store},
     utils::display::one_line,
 };
 use anyhow::Result;
@@ -31,6 +32,7 @@ use std::path::Path;
 pub(super) fn run(
     terminal: &mut DefaultTerminal,
     mut screen: Screen,
+    store: &Store,
     upper: &Path,
     config: &Path,
     mut source: Source,
@@ -68,29 +70,45 @@ pub(super) fn run(
                 }
             }
             Step::Merge(filter) => {
-                if let Source::Merge { merger, force } = &source {
-                    match merger.pending(&filter, *force) {
-                        Ok(pending) => screen.ask(pending),
-                        Err(error) => screen.status = Some(Status::error(&error)),
-                    }
+                let force = screen.force;
+                let lock = screen.lock;
+                let scan = with_merger(store, &screen.name, lock, &mut source, |merger| {
+                    merger.pending(&filter, force)
+                });
+                match scan {
+                    Ok(pending) => screen.ask(pending),
+                    Err(error) => screen.status = Some(Status::error(&error)),
                 }
             }
             Step::Commit { pending, force } => {
-                if let Source::Merge {
-                    merger,
-                    force: forced,
-                } = &mut source
-                {
-                    let result = merger
-                        .recheck(&pending, force || *forced)
-                        .and_then(|()| merger.commit(&pending));
-                    match result {
-                        Ok(()) => screen.merged(&pending),
-                        Err(error) => screen.status = Some(Status::error(&error)),
-                    }
+                let force = force || screen.force;
+                let lock = screen.lock;
+                let result = with_merger(store, &screen.name, lock, &mut source, |merger| {
+                    merger.recheck(&pending, force)?;
+                    merger.commit(&pending)
+                });
+                match result {
+                    Ok(()) => screen.merged(&pending),
+                    Err(error) => screen.status = Some(Status::error(&error)),
                 }
             }
         }
+    }
+}
+
+/// Run `act` on the merger `sbl merge` holds, or, in `sbl diff`, on one opened
+/// for this operation only, so the browser holds the lock just while it merges.
+/// `Merger::recheck` makes a commit refuse changes that moved since the scan.
+fn with_merger<R>(
+    store: &Store,
+    name: &str,
+    lock: Lock,
+    source: &mut Source,
+    act: impl FnOnce(&mut Merger) -> Result<R>,
+) -> Result<R> {
+    match source {
+        Source::Merge { merger, .. } => act(merger),
+        Source::Inspect => act(&mut Merger::new(store, store.open_existing(name, lock)?)?),
     }
 }
 
@@ -147,8 +165,8 @@ pub(super) fn draw(frame: &mut Frame, screen: &Screen, table: &mut TableState) -
         frame.render_stateful_widget(widget, body, table);
     }
     match &screen.dialog {
-        Some(Dialog::Confirm(pending)) => confirm(frame, pending),
-        Some(Dialog::Conflicts(pending)) => conflicts(frame, pending),
+        Some(Dialog::Confirm(pending)) => confirm(frame, screen, pending),
+        Some(Dialog::Conflicts(pending)) => conflicts(frame, screen, pending),
         Some(Dialog::Overlays(selected)) => overlays(frame, screen, *selected),
         None => (),
     }
@@ -166,6 +184,12 @@ fn title(screen: &Screen, width: u16) -> Line<'_> {
     title.push_span(format!("{} ", screen.mode.label()).light_yellow().bold());
     title.push_span("· ".dark_gray());
     title.push_span(format!("{} ", screen.paths.label()));
+    if screen.force {
+        title.push_span("· force ".light_red());
+    }
+    if screen.mode == Mode::Diff && screen.lock == Lock::IgnoreBusy {
+        title.push_span("· no lock ".light_red());
+    }
     if !screen.query.is_empty() {
         title.push_span(format!("· filter: {} ", screen.query.as_str()).cyan());
     }
@@ -211,17 +235,23 @@ fn status_line(screen: &Screen) -> Line<'_> {
     screen.status.as_ref().map(Status::line).unwrap_or_default()
 }
 
+/// The full key help when it fits the width, otherwise the short one.
 fn keys(screen: &Screen, width: u16) -> &'static str {
-    match (screen.prompt, screen.mode, width >= 92) {
-        (true, _, _) => " type to filter  Enter keep  Esc clear",
-        (false, Mode::Diff, true) => {
-            " / filter  p host↔sandbox  o overlays  v diff  r rescan  ←→ fold  q quit"
-        }
-        (false, Mode::Diff, false) => " / filter  p paths  o overlays  v diff  q quit",
-        (false, Mode::Merge, true) => {
-            " / filter  p host↔sandbox  o overlays  v diff  m merge here  M merge all  r rescan  q quit"
-        }
-        (false, Mode::Merge, false) => " / filter  p paths  o mounts  v diff  m/M merge  q quit",
+    let (wide, narrow) = match (screen.prompt, screen.mode) {
+        (true, _) => (" type to filter  Enter keep  Esc clear", ""),
+        (false, Mode::Diff) => (
+            " / filter  p host↔sandbox  o overlays  v diff  m merge here  M merge all  F force  L lock  r rescan  q quit",
+            " / filter  p paths  v diff  m/M merge  F/L  q quit",
+        ),
+        (false, Mode::Merge) => (
+            " / filter  p host↔sandbox  o overlays  v diff  m merge here  M merge all  F force  r rescan  q quit",
+            " / filter  p paths  v diff  m/M merge  F force  q quit",
+        ),
+    };
+    if narrow.is_empty() || usize::from(width) >= wide.chars().count() {
+        wide
+    } else {
+        narrow
     }
 }
 
@@ -306,13 +336,43 @@ fn summary(ops: &[Op]) -> String {
         .join(" · ")
 }
 
-fn confirm(frame: &mut Frame, pending: &Pending) {
-    let lines = vec![
-        Line::from(format!(
-            "Merge {} change(s) under {} into the host?",
-            pending.changes.len(),
-            one_line(&pending.filter)
-        )),
+/// The host path a merge writes and where the sandbox shows it.
+fn merge_paths(screen: &Screen, pending: &Pending) -> [Line<'static>; 2] {
+    let sandbox = match screen.sandbox_of(&pending.filter) {
+        Some(path) => Span::from(one_line(&path)),
+        None => "— not under one overlay".dark_gray(),
+    };
+    [
+        Line::from(vec![
+            "Host     ".cyan().bold(),
+            one_line(&pending.filter).into(),
+        ]),
+        Line::from(vec!["Sandbox  ".cyan().bold(), sandbox]),
+    ]
+}
+
+/// The force and lock settings that apply to the merge being confirmed.
+fn settings(screen: &Screen) -> Line<'static> {
+    let force = if screen.force {
+        "force on"
+    } else {
+        "force off"
+    };
+    let text = match (screen.mode, screen.lock) {
+        (Mode::Merge, _) => force.to_owned(),
+        (Mode::Diff, Lock::IgnoreBusy) => format!("{force} · lock ignored"),
+        (Mode::Diff, Lock::Required) => format!("{force} · lock required"),
+    };
+    Line::from(text).light_red()
+}
+
+fn confirm(frame: &mut Frame, screen: &Screen, pending: &Pending) {
+    let mut lines = vec![Line::from(format!(
+        "Merge {} change(s) into the host?",
+        pending.changes.len()
+    ))];
+    lines.extend(merge_paths(screen, pending));
+    lines.push(
         Line::from(summary(
             &pending
                 .changes
@@ -321,25 +381,27 @@ fn confirm(frame: &mut Frame, pending: &Pending) {
                 .collect::<Vec<_>>(),
         ))
         .dark_gray(),
-    ];
+    );
+    lines.push(settings(screen));
+    let height = u16::try_from(lines.len() + 4).unwrap_or(u16::MAX);
     tui::dialog(
         frame,
         " Merge ".yellow().bold(),
         lines,
         " y merge · any other key cancels ",
-        [72, 6],
+        [88, height],
     );
 }
 
-fn conflicts(frame: &mut Frame, pending: &Pending) {
+fn conflicts(frame: &mut Frame, screen: &Screen, pending: &Pending) {
     const SHOWN: usize = 8;
-    let mut lines = vec![Line::from(format!(
+    let mut lines = merge_paths(screen, pending).to_vec();
+    lines.push(Line::from(format!(
         "{} host path(s) changed since the sandbox was created or last fully merged. \
-         Merging {} change(s) under {} overwrites them:",
+         Merging {} change(s) overwrites them:",
         pending.conflicts.len(),
         pending.changes.len(),
-        one_line(&pending.filter)
-    ))];
+    )));
     lines.extend(
         pending
             .conflicts
@@ -459,7 +521,7 @@ mod tests {
             text.contains("Sandbox  /work/app/README.md  · overlay of /src/app"),
             "{text}"
         );
-        assert!(!text.contains("m merge here"), "{text}");
+        assert!(text.contains("Diff") && text.contains("no lock"), "{text}");
         screen.key(Char('p'), 1);
         let text = render(&screen, 100, 16)?;
         assert!(
@@ -498,6 +560,30 @@ mod tests {
             text.contains("Host changed") && text.contains("F merge anyway"),
             "{text}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn confirmation_shows_host_and_sandbox_paths_and_settings() -> Result<()> {
+        let mut screen = screen(Mode::Diff);
+        let pending = |filter: &str| Pending {
+            filter: filter.into(),
+            changes: vec![change(Op::Modify, "/src/app/a/x")],
+            conflicts: Vec::new(),
+        };
+        screen.ask(pending("/src/app/a"));
+        let text = render(&screen, 100, 20)?;
+        assert!(text.contains("Merge 1 change(s) into the host?"), "{text}");
+        assert!(text.contains("Host     /src/app/a"), "{text}");
+        assert!(text.contains("Sandbox  /work/app/a"), "{text}");
+        assert!(text.contains("force on · lock ignored"), "{text}");
+        screen.key(Esc, 1);
+        screen.key(Char('F'), 1);
+        screen.key(Char('L'), 1);
+        screen.ask(pending("/"));
+        let text = render(&screen, 100, 20)?;
+        assert!(text.contains("— not under one overlay"), "{text}");
+        assert!(text.contains("force off · lock required"), "{text}");
         Ok(())
     }
 

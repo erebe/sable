@@ -19,7 +19,8 @@ use std::path::Path;
 
 /// What the browser reads the changes from, and whether it may merge them.
 pub(super) enum Source<'a> {
-    /// Read a sandbox that may be running, see `Store::inspect_upper`.
+    /// Read a sandbox that may be running, see `Store::inspect_upper`, and open
+    /// it only for each merge.
     Inspect,
     /// Merge through a locked sandbox. Forcing skips the conflict check.
     Merge { merger: &'a mut Merger, force: bool },
@@ -35,8 +36,11 @@ pub(super) fn browse(store: &Store, name: &str, scope: &Path, source: Source) ->
     let config = store.inspect_config(name)?;
     // Scan first, so a broken overlay reports its error on a normal screen.
     let (entries, mapping) = load(&upper, scope, &config)?;
-    let screen = Screen::new(mode, name, scope, entries, mapping);
-    super::tui::session(|terminal| tui::run(terminal, screen, &upper, &config, source))
+    let mut screen = Screen::new(mode, name, scope, entries, mapping);
+    if let Source::Merge { force, .. } = &source {
+        screen.force = *force;
+    }
+    super::tui::session(|terminal| tui::run(terminal, screen, store, &upper, &config, source))
         .context("browsing sandbox changes")
 }
 
