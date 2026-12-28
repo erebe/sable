@@ -172,8 +172,8 @@ pub(crate) enum Command {
     ///
     /// A window belongs to a sandbox when its process runs in the sandbox's service,
     /// sbl-NAME.service. Hyprland creates the workspace for the first window and removes
-    /// it once the last one closes. Runs until Hyprland exits: start it from
-    /// hyprland.conf with 'exec-once = sbl hyprland'.
+    /// it once empty and inactive. Run on the host with Hyprland's Lua config:
+    /// hl.on("hyprland.start", function() hl.exec_cmd("sbl hyprland") end)
     #[command(alias = "hyperland")]
     Hyprland,
     /// Install shell completion for subcommands, options, sandbox and profile names

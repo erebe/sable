@@ -44,8 +44,7 @@ fn sandbox_of(pid: u32) -> Result<Option<String>> {
     }
 }
 
-/// Unit names cannot hold a comma, so the name cannot spill into the dispatcher's
-/// next argument.
+/// Keep sandbox workspaces separate from ordinary named workspaces.
 fn workspace(sandbox: &str) -> String {
     format!("sbx-{sandbox}")
 }

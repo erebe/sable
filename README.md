@@ -125,14 +125,28 @@ A sandbox named `completion` must now be opened with `sbl launch completion`, as
 
 ### Sandbox windows in Hyprland
 
-A sandbox that mounts the host's Wayland socket opens its windows next to the host's, and Hyprland cannot tell them apart. `sbl hyprland` (or `sbl hyperland`) watches Hyprland's event socket and moves each new window whose process runs in `sbl-NAME.service` to the workspace `sbx-NAME`, without switching to it. Hyprland creates the workspace for the first window and removes it once the last one closes and you leave it, so it shows in your bar only while the sandbox has windows.
+A sandbox that mounts the host's Wayland socket opens its windows next to the host's, and Hyprland cannot tell them apart. `sbl hyprland` (or `sbl hyperland`) watches Hyprland's event socket and moves each new window whose process runs in `sbl-NAME.service` to the workspace `sbx-NAME`, without switching to it. By default Hyprland creates the workspace for the first window and removes it when empty and inactive.
 
-The command runs until Hyprland exits. Start it from `hyprland.conf`:
+Start one router on the host from `~/.config/hypr/hyprland.lua`. For the current session, run `sbl hyprland` in a terminal: reloading the config does not fire the startup event.
 
-```ini
-exec-once = sbl hyprland
-# optional: keep a sandbox's workspace on one monitor
-workspace = name:sbx-demo, monitor:DP-2
+```lua
+hl.on("hyprland.start", function()
+    hl.exec_cmd("sbl hyprland")
+end)
+
+-- Optional: pin one sandbox's workspace to a particular monitor.
+-- hl.workspace_rule({ workspace = "name:sbx-demo", monitor = "DP-2" })
+```
+
+To **switch to the workspace at launch** instead of waiting for a window, add this optional host hook to the sandbox profile. It creates the workspace if missing, including on subsequent launches. `-i 0` selects the first Hyprland instance; adjust it if you run several sessions.
+
+```yaml
+hooks:
+  post_launch:
+    - - sh
+      - -c
+      - |
+        hyprctl -i 0 dispatch "hl.dsp.focus({ workspace = 'name:sbx-$SANDBOX_NAME' })"
 ```
 
 It finds the sandbox from the process's cgroup, not its environment, so a sandboxed program cannot avoid the move by changing its variables. A window that cannot be moved prints a warning and the router goes on. Run it on the host: inside a sandbox, Hyprland's sockets and other processes' cgroups are usually out of reach.

@@ -66,8 +66,16 @@ impl Hyprland {
         window: &WindowAddress,
         workspace: &str,
     ) -> Result<()> {
+        // Hyprland evaluates the dispatcher as Lua. Only interpolate literal-safe
+        // names, even if an unrelated cgroup happens to look like a sandbox unit.
+        ensure!(
+            workspace
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+            "invalid sandbox workspace {workspace:?}"
+        );
         let reply = self.request(&format!(
-            "dispatch movetoworkspacesilent name:{workspace},address:{window}"
+            "dispatch hl.dsp.window.move({{ window = 'address:{window}', workspace = 'name:{workspace}', follow = false }})"
         ))?;
         ensure!(
             reply == "ok",
@@ -99,6 +107,9 @@ impl Hyprland {
 /// drop the `0x` that dispatchers and client lists use.
 fn opened_window(event: &str) -> Option<WindowAddress> {
     let (address, _) = event.strip_prefix("openwindow>>")?.split_once(',')?;
+    if address.is_empty() || !address.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     Some(WindowAddress(format!("0x{address}")))
 }
 
@@ -163,6 +174,8 @@ mod tests {
             opened_window("openwindow>>55a1b2c3,name:sbx-demo,firefox,Mozilla Firefox"),
             Some(window("0x55a1b2c3"))
         );
+        assert_eq!(opened_window("openwindow>>,2,foot,foot"), None);
+        assert_eq!(opened_window("openwindow>>a1',2,foot,foot"), None);
         assert_eq!(opened_window("closewindow>>55a1b2c3"), None);
         assert_eq!(opened_window("workspace>>2"), None);
     }
@@ -186,8 +199,18 @@ mod tests {
         Hyprland::at(dir.path().into()).move_window_silently(&window("0x1"), "sbx-demo")?;
         assert_eq!(
             server.join().expect("fake Hyprland"),
-            "dispatch movetoworkspacesilent name:sbx-demo,address:0x1"
+            "dispatch hl.dsp.window.move({ window = 'address:0x1', workspace = 'name:sbx-demo', follow = false })"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_names_cannot_break_out_of_the_lua_literal() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let error = Hyprland::at(dir.path().into())
+            .move_window_silently(&window("0x1"), "sbx-demo'")
+            .unwrap_err();
+        assert!(error.to_string().contains("invalid sandbox workspace"));
         Ok(())
     }
 

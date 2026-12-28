@@ -164,7 +164,7 @@ Ctrl-C on the PTY targets its foreground process group. If that includes `bwrap`
 
 ### Route windows in Hyprland
 
-The unit also identifies a launch's processes from outside. [`sbl hyprland`](../src/command/hyprland/mod.rs) reads `openwindow` events from Hyprland's event socket, asks the request socket for `j/clients` to get the window's PID, and looks for an `sbl-NAME.service` component in `/proc/PID/cgroup`. A match is moved with `movetoworkspacesilent name:sbx-NAME`. Every process of the launch, including the Podman service, stays in the unit's cgroup, which a sandboxed program cannot leave without asking a service manager to start a new unit. The router keeps no state: a window that has closed or cannot be moved is skipped with a warning.
+The unit also identifies a launch's processes from outside. [`sbl hyprland`](../src/command/hyprland/mod.rs) reads `openwindow` events from Hyprland's event socket, asks the request socket for `j/clients` to get the window's PID, and looks for an `sbl-NAME.service` component in `/proc/PID/cgroup`. For a match, the router sends `dispatch hl.dsp.window.move({ window = 'address:0x…', workspace = 'name:sbx-NAME', follow = false })` to the Lua compositor. It accepts only hexadecimal addresses and workspace names made of sandbox name characters. It skips windows that have already closed and warns if a move fails.
 
 ## Follow one write through an overlay
 
