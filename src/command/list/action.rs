@@ -108,11 +108,29 @@ fn restart(store: &Store, name: &str) -> Result<()> {
     sbl(store, &["launch", "--detach"], name)
 }
 
-/// Open the sandbox's layout view on the current terminal, and report a failure. Only
+/// A browser of another `sbl` subcommand, opened from the table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum View {
+    /// 'sbl layout view NAME'.
+    Layout,
+    /// 'sbl diff NAME', which takes no lock.
+    Diff,
+}
+
+impl View {
+    fn command(self) -> &'static [&'static str] {
+        match self {
+            Self::Layout => &["layout", "view"],
+            Self::Diff => &["diff"],
+        }
+    }
+}
+
+/// Open a sandbox's view on the current terminal, and report a failure. Only
 /// standard error is captured: the view draws on standard output and reads standard
 /// input, and its error would otherwise land on the screen the table hides.
-pub(super) fn layout(store: &Store, name: &str) -> Option<Status> {
-    let result = sbl_command(store, &["layout", "view"], name).and_then(|mut command| {
+pub(super) fn open(store: &Store, view: View, name: &str) -> Option<Status> {
+    let result = sbl_command(store, view.command(), name).and_then(|mut command| {
         let output = command
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
@@ -186,8 +204,12 @@ mod tests {
             ["--sandbox-root", "/store", "launch", "--detach", "demo"]
         );
         assert_eq!(
-            args(Path::new("/store"), &["layout", "view"], "demo"),
+            args(Path::new("/store"), View::Layout.command(), "demo"),
             ["--sandbox-root", "/store", "layout", "view", "demo"]
+        );
+        assert_eq!(
+            args(Path::new("/store"), View::Diff.command(), "demo"),
+            ["--sandbox-root", "/store", "diff", "demo"]
         );
     }
 

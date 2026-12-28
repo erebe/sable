@@ -98,6 +98,7 @@ Move with `↑`/`↓` or `j`/`k`. Press `q`, `Esc` or `Ctrl-C` to quit.
 - `r` stops the launch and starts the saved program **detached**, even after a foreground launch. Without a saved program, it leaves the launch running.
 - `d` deletes the sandbox, like `sbl rm -f NAME`.
 - `l` opens the [layout view](#change-the-mounts-of-a-sandbox) in any state. Quitting it returns to the list.
+- `D` opens the [change browser](#browse-and-merge-changes) of `sbl diff` in any state. Quitting it returns to the list.
 
 For stop, restart and delete, press `y` to confirm or any other key to cancel. The table reloads and the status line shows the result.
 

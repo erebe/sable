@@ -18,7 +18,7 @@ use ratatui::{
 };
 use std::path::Path;
 
-const KEYS: &str = " s start  x stop  r restart  d delete  l layout  ↑↓ move  q quit";
+const KEYS: &str = " s start  x stop  r restart  d delete  l layout  D diff  ↑↓ move  q quit";
 
 /// Restore the terminal even if initialization, drawing or reading a key fails.
 pub(super) fn browse(store: &Store) -> Result<()> {
@@ -46,8 +46,8 @@ fn run(terminal: &mut DefaultTerminal, store: &Store, mut screen: Screen) -> Res
                 screen.status = Some(action.run(store, &name));
                 refresh(store, &mut screen);
             }
-            Step::Layout(name) => {
-                screen.status = tui::suspend(terminal, || action::layout(store, &name))?;
+            Step::Open(view, name) => {
+                screen.status = tui::suspend(terminal, || action::open(store, view, &name))?;
                 refresh(store, &mut screen);
             }
         }
