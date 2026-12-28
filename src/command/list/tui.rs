@@ -6,16 +6,13 @@ use super::{
     load,
     screen::{Confirm, Screen, Step},
 };
-use crate::store::Store;
+use crate::{
+    command::tui::{self, Input},
+    store::Store,
+};
 use anyhow::{Context, Result};
 use ratatui::{
-    DefaultTerminal, Frame, Terminal,
-    backend::CrosstermBackend,
-    crossterm::{
-        event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
-        execute,
-        terminal::{Clear, ClearType, EnterAlternateScreen, enable_raw_mode},
-    },
+    DefaultTerminal, Frame,
     layout::{Constraint, Layout},
     style::{Color, Style, Stylize},
     text::{Line, Span},
@@ -23,7 +20,7 @@ use ratatui::{
         Block, BorderType, Clear as ClearWidget, Padding, Paragraph, Row, Table, TableState, Wrap,
     },
 };
-use std::{io, path::Path};
+use std::path::Path;
 
 const KEYS: &str = " s start  x stop  r restart  d delete  l layout  ↑↓ move  q quit";
 
@@ -31,21 +28,16 @@ const KEYS: &str = " s start  x stop  r restart  d delete  l layout  ↑↓ move
 pub(super) fn browse(store: &Store) -> Result<()> {
     // Load first, so a broken store reports its error on a normal screen.
     let screen = Screen::new(load(store)?);
-    let result = ratatui::try_init()
-        .context("initializing terminal")
-        .and_then(|mut terminal| run(&mut terminal, store, screen));
-    let restored = ratatui::try_restore();
-    result.context("browsing sandboxes")?;
-    restored.context("restoring terminal")
+    tui::session(|terminal| run(terminal, store, screen)).context("browsing sandboxes")
 }
 
 fn run(terminal: &mut DefaultTerminal, store: &Store, mut screen: Screen) -> Result<()> {
     let mut table = TableState::default();
     loop {
         terminal.draw(|frame| draw(frame, store.root(), &screen, &mut table))?;
-        let key = match read_input()? {
+        let key = match tui::read_input()? {
             Input::Quit => return Ok(()),
-            Input::Redraw => continue,
+            Input::Redraw | Input::Paste(_) => continue,
             Input::Key(key) => key,
         };
         match screen.key(key) {
@@ -59,31 +51,11 @@ fn run(terminal: &mut DefaultTerminal, store: &Store, mut screen: Screen) -> Res
                 refresh(store, &mut screen);
             }
             Step::Layout(name) => {
-                screen.status = open_layout(terminal, store, &name)?;
+                screen.status = tui::suspend(terminal, || action::layout(store, &name))?;
                 refresh(store, &mut screen);
             }
         }
     }
-}
-
-/// Hand the terminal to 'sbl layout view' until the user quits it, then take it back.
-/// Resuming runs even when the view failed, so the table never draws on a cooked
-/// terminal. The panic hook from the first initialization still restores it.
-fn open_layout(
-    terminal: &mut DefaultTerminal,
-    store: &Store,
-    name: &str,
-) -> Result<Option<Status>> {
-    ratatui::try_restore().context("suspending terminal")?;
-    let status = action::layout(store, name);
-    enable_raw_mode().context("resuming terminal")?;
-    execute!(io::stdout(), EnterAlternateScreen, Clear(ClearType::All))
-        .context("resuming terminal")?;
-    // A new terminal starts from an empty buffer, so the next draw repaints the whole
-    // table. Terminal::clear would instead query the cursor position, which some
-    // terminals answer late or never.
-    *terminal = Terminal::new(CrosstermBackend::new(io::stdout())).context("resuming terminal")?;
-    Ok(status)
 }
 
 /// Keep the previous rows when the store cannot be read, and say why.
@@ -92,27 +64,6 @@ fn refresh(store: &Store, screen: &mut Screen) {
         Ok(sandboxes) => screen.reload(sandboxes),
         Err(error) => screen.status = Some(Status::Error(format!("{error:#}"))),
     }
-}
-
-enum Input {
-    Quit,
-    Redraw,
-    Key(KeyCode),
-}
-
-fn read_input() -> Result<Input> {
-    Ok(match event::read().context("reading terminal event")? {
-        Event::Key(key) if key.kind == KeyEventKind::Release => Input::Redraw,
-        Event::Key(key) if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            if key.code == KeyCode::Char('c') {
-                Input::Quit
-            } else {
-                Input::Redraw
-            }
-        }
-        Event::Key(key) => Input::Key(key.code),
-        _ => Input::Redraw,
-    })
 }
 
 fn draw(frame: &mut Frame, root: &Path, screen: &Screen, table: &mut TableState) {
@@ -240,20 +191,13 @@ fn confirm(frame: &mut Frame, pending: &Confirm) {
 mod tests {
     use super::*;
     use crate::command::list::tests::entries;
-    use ratatui::{Terminal, backend::TestBackend};
+    use ratatui::crossterm::event::KeyCode;
 
     fn render(screen: &Screen, width: u16, height: u16) -> Result<String> {
-        let mut terminal = Terminal::new(TestBackend::new(width, height))?;
         let mut table = TableState::default();
-        terminal.draw(|frame| draw(frame, Path::new("/workspaces"), screen, &mut table))?;
-        Ok(terminal
-            .backend()
-            .buffer()
-            .content()
-            .chunks(width.into())
-            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n"))
+        tui::render(width, height, |frame| {
+            draw(frame, Path::new("/workspaces"), screen, &mut table)
+        })
     }
 
     #[test]

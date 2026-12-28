@@ -3,12 +3,16 @@
 use super::{
     editor::{Action, Editor},
     filter::{Picker, Types},
-    tree::{Counts, Node, Position, Tree, View},
+    tree::{Counts, Tree, View},
 };
 use crate::{
     command::{
         launch,
         layout::mount_table::{self, Kind, Origin, Row as Mount},
+        tui::{
+            self, Input,
+            tree::{Node, PathTree, Position},
+        },
     },
     store::Store,
     utils::display::one_line,
@@ -16,13 +20,7 @@ use crate::{
 use anyhow::{Context, Result};
 use ratatui::{
     Frame,
-    crossterm::{
-        event::{
-            self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind,
-            KeyModifiers,
-        },
-        execute,
-    },
+    crossterm::event::KeyCode,
     layout::{Constraint, Layout},
     style::{Color, Style, Stylize},
     text::{Line, Text},
@@ -32,19 +30,7 @@ use std::path::{Path, PathBuf};
 
 /// Restore the terminal even if initialization, drawing or reading a key fails.
 pub(super) fn browse(store: &Store, name: &str) -> Result<()> {
-    let result = ratatui::try_init()
-        .context("initializing terminal")
-        .and_then(|mut terminal| {
-            execute!(std::io::stdout(), EnableBracketedPaste)
-                .context("enabling bracketed paste")?;
-            let result = run(&mut terminal, store, name);
-            let disabled = execute!(std::io::stdout(), DisableBracketedPaste);
-            result?;
-            disabled.context("disabling bracketed paste")
-        });
-    let restored = ratatui::try_restore();
-    result.context("browsing sandbox mounts")?;
-    restored.context("restoring terminal")
+    tui::session(|terminal| run(terminal, store, name)).context("browsing sandbox mounts")
 }
 
 fn run(terminal: &mut ratatui::DefaultTerminal, store: &Store, name: &str) -> Result<()> {
@@ -71,7 +57,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, store: &Store, name: &str) -> Re
         }
         let mut views = saved.map(|(view, position, state)| {
             let mut tree = Tree::new(&rows, view, types);
-            tree.restore(
+            tree.paths_mut().restore(
                 &position,
                 added.as_deref().filter(|_| view != View::AutoMounts),
             );
@@ -86,9 +72,16 @@ fn run(terminal: &mut ratatui::DefaultTerminal, store: &Store, name: &str) -> Re
                     dialog.draw(frame);
                 }
             })?;
-            let key = match read_input(&mut editor)? {
+            // Pasted text must never trigger shortcuts or confirm an edit.
+            let key = match tui::read_input()? {
                 Input::Quit => return Ok(()),
                 Input::Redraw => continue,
+                Input::Paste(text) => {
+                    if let Some(dialog) = &mut editor {
+                        dialog.paste(&text);
+                    }
+                    continue;
+                }
                 Input::Key(key) => key,
             };
             if let Some(dialog) = &mut editor {
@@ -122,46 +115,20 @@ fn run(terminal: &mut ratatui::DefaultTerminal, store: &Store, name: &str) -> Re
                 KeyCode::Char('f') => editor = Some(Editor::Filter(Picker::new(types))),
                 KeyCode::Char('a') => editor = Some(Editor::add(&plan.root)),
                 KeyCode::Char('d') => {
-                    editor = Some(Editor::delete(tree.current().and_then(|node| node.mount)))
+                    editor = Some(Editor::delete(
+                        tree.paths().current().and_then(|node| node.item),
+                    ))
                 }
-                code => tree.navigate(code, page),
+                code => tree.paths_mut().navigate(code, page),
             }
         }
-        saved = views.map(|(tree, state)| (tree.view(), tree.position(), state));
+        saved = views.map(|(tree, state)| (tree.view(), tree.paths().position(), state));
     }
-}
-
-enum Input {
-    Quit,
-    Redraw,
-    Key(KeyCode),
-}
-
-// Pasted text must never trigger shortcuts or confirm an edit.
-fn read_input(editor: &mut Option<Editor>) -> Result<Input> {
-    Ok(match event::read().context("reading terminal event")? {
-        Event::Key(key) if key.kind == KeyEventKind::Release => Input::Redraw,
-        Event::Key(key) if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            if key.code == KeyCode::Char('c') {
-                Input::Quit
-            } else {
-                Input::Redraw
-            }
-        }
-        Event::Key(key) => Input::Key(key.code),
-        Event::Paste(text) => {
-            if let Some(editor) = editor {
-                editor.paste(&text);
-            }
-            Input::Redraw
-        }
-        _ => Input::Redraw,
-    })
 }
 
 fn draw(frame: &mut Frame, name: &str, tree: &Tree, state: &mut TableState) -> usize {
     let area = frame.area();
-    let info = tree.current().map(details).unwrap_or_default();
+    let info = tree.paths().current().map(details).unwrap_or_default();
     let width = usize::from(area.width.max(1));
     let lines = info
         .lines
@@ -203,7 +170,7 @@ fn draw(frame: &mut Frame, name: &str, tree: &Tree, state: &mut TableState) -> u
         " s source  f filter  a add  d delete  q quit  ↑↓ move  ←→ fold/open"
     };
     frame.render_widget(Line::from(keys).cyan(), help);
-    if tree.is_empty() {
+    if tree.paths().is_empty() {
         frame.render_widget(
             Paragraph::new(if tree.types() == Types::ALL {
                 "No mounts in this view"
@@ -228,8 +195,8 @@ fn draw(frame: &mut Frame, name: &str, tree: &Tree, state: &mut TableState) -> u
     block = block.title_bottom(
         Line::from(format!(
             " {} / {}  ·  {counts} ",
-            tree.selected() + 1,
-            tree.visible_nodes().len()
+            tree.paths().selected() + 1,
+            tree.paths().visible_nodes().len()
         ))
         .right_aligned(),
     );
@@ -237,13 +204,13 @@ fn draw(frame: &mut Frame, name: &str, tree: &Tree, state: &mut TableState) -> u
     let compact = body.width < 48;
     let origin_width = if compact { 1 } else { 8 };
     let max_guides = usize::from(body.width.saturating_sub(31 + origin_width) / 3);
-    let rows = tree.visible_nodes().map(|(index, node)| {
+    let rows = tree.paths().visible_nodes().map(|(index, node)| {
         let (origin, kind) = node
-            .mount
+            .item
             .map(|mount| badges(mount, compact))
             .unwrap_or_default();
         Row::new([
-            Text::from(label(tree, index, node, max_guides)),
+            Text::from(label(tree.paths(), index, node, max_guides)),
             origin,
             kind,
         ])
@@ -259,15 +226,15 @@ fn draw(frame: &mut Frame, name: &str, tree: &Tree, state: &mut TableState) -> u
     .block(block)
     .highlight_symbol("▌ ")
     .row_highlight_style(Style::new().white().bg(Color::Rgb(37, 54, 77)).bold());
-    state.select(Some(tree.selected()));
+    state.select(Some(tree.paths().selected()));
     frame.render_stateful_widget(table, body, state);
 
     frame.render_widget(Paragraph::new(info).wrap(Wrap { trim: false }), footer);
     usize::from(body.height.saturating_sub(2).max(1))
 }
 
-fn details<'a>(node: &'a Node<'_>) -> Text<'a> {
-    let (dst, label, src) = match node.mount {
+fn details<'a>(node: &'a Node<'_, Mount<'_>>) -> Text<'a> {
+    let (dst, label, src) = match node.item {
         Some(mount) => {
             let label = if mount.kind == Kind::Symlink {
                 " Link target  "
@@ -319,27 +286,15 @@ fn badges(mount: &Mount, compact: bool) -> (Text<'static>, Text<'static>) {
     (origin.cyan(), kind.fg(color).bold())
 }
 
-fn label(tree: &Tree, index: usize, node: &Node, max_guides: usize) -> Line<'static> {
-    // The root has no guide column.
-    let mut guides: Vec<_> = tree
-        .ancestors(node)
-        .filter(|ancestor| ancestor.parent.is_some())
-        .take(max_guides)
-        .map(|ancestor| if ancestor.last { "   " } else { "│  " })
-        .collect();
-    guides.reverse();
-    if node.parent.is_some() {
-        guides.push(if node.last { "└─ " } else { "├─ " });
-    }
-    let arrow = if node.folded {
-        "▸ "
-    } else if tree.is_branch(index) {
-        "▾ "
-    } else {
-        "  "
-    };
+fn label(
+    tree: &PathTree<Mount>,
+    index: usize,
+    node: &Node<Mount>,
+    max_guides: usize,
+) -> Line<'static> {
+    let [guides, arrow] = tui::guides(tree, index, node, max_guides);
     let mut name = one_line(node.path.file_name().map(Path::new).unwrap_or(node.path));
-    if let Some(mount) = node.mount
+    if let Some(mount) = node.item
         && mount.kind == Kind::Symlink
         && let Some(target) = &mount.src
     {
@@ -347,9 +302,9 @@ fn label(tree: &Tree, index: usize, node: &Node, max_guides: usize) -> Line<'sta
         name.push_str(target);
     }
     Line::from(vec![
-        guides.concat().dark_gray(),
-        arrow.cyan().bold(),
-        match node.mount.map(|mount| mount.origin) {
+        guides,
+        arrow,
+        match node.item.map(|mount| mount.origin) {
             Some(Origin::Explicit(_)) => name.bold(),
             Some(Origin::Automatic) => name.gray(),
             None => name.dark_gray(),
@@ -364,22 +319,12 @@ mod tests {
         command::layout::{mount_table::rows, tests::entry},
         utils::mounts::EntryKind,
     };
-    use ratatui::{Terminal, backend::TestBackend};
 
     fn screen(tree: &Tree, width: u16, height: u16) -> Result<String> {
-        let mut terminal = Terminal::new(TestBackend::new(width, height))?;
         let mut state = TableState::default();
-        terminal.draw(|frame| {
+        tui::render(width, height, |frame| {
             draw(frame, "demo", tree, &mut state);
-        })?;
-        Ok(terminal
-            .backend()
-            .buffer()
-            .content()
-            .chunks(width.into())
-            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n"))
+        })
     }
 
     #[test]
@@ -401,14 +346,14 @@ mod tests {
         ];
         let rows = rows(Path::new("/"), &[], &mounts)?;
         let mut tree = Tree::new(&rows, View::Full, Types::ALL);
-        tree.navigate(KeyCode::PageDown, 2);
+        tree.paths_mut().navigate(KeyCode::PageDown, 2);
         let text = screen(&tree, 80, 12)?;
         assert!(text.contains("/home/app") && text.contains("/srv/app"));
         for kind in ["tmpfs", "ro-bind", "overlay"] {
             assert!(text.contains(&format!("{kind} │")), "{text}");
         }
-        tree.navigate(KeyCode::Left, 1);
-        tree.navigate(KeyCode::Enter, 1);
+        tree.paths_mut().navigate(KeyCode::Left, 1);
+        tree.paths_mut().navigate(KeyCode::Enter, 1);
         let folded = screen(&tree, 44, 9)?;
         assert!(
             folded.contains("▸ home") && !folded.contains("ro-bind"),
@@ -438,7 +383,7 @@ mod tests {
             "{full}"
         );
         let mut mounts = Tree::new(&rows, View::AutoMounts, Types::ALL);
-        mounts.navigate(KeyCode::Down, 1);
+        mounts.paths_mut().navigate(KeyCode::Down, 1);
         let system = screen(&mounts, 80, 14)?;
         assert!(
             system.contains("bin → usr/bin") && system.contains("Link target  usr/bin"),
@@ -477,7 +422,7 @@ mod tests {
         ];
         let rows = rows(Path::new("/"), &auto, &extra)?;
         let mut tree = Tree::new(&rows, View::Full, Types::ALL);
-        tree.navigate(KeyCode::PageDown, 3);
+        tree.paths_mut().navigate(KeyCode::PageDown, 3);
         let mut picker = Picker::new(Types::ALL);
         for key in [
             KeyCode::Char('a'),
@@ -498,12 +443,13 @@ mod tests {
             "{text}"
         );
         assert!(
-            tree.visible_nodes()
+            tree.paths()
+                .visible_nodes()
                 .nth(1)
-                .is_some_and(|(_, node)| node.mount.is_none())
+                .is_some_and(|(_, node)| node.item.is_none())
         );
         assert_eq!(
-            tree.current().unwrap().mount.unwrap().origin,
+            tree.paths().current().unwrap().item.unwrap().origin,
             Origin::Explicit(1)
         );
         let mut automatic = Tree::new(&rows, View::AutoMounts, picker.types);
@@ -525,7 +471,7 @@ mod tests {
     #[test]
     fn empty_and_small_views_are_safe() -> Result<()> {
         let mut empty = Tree::new(&[], View::Full, Types::ALL);
-        empty.navigate(KeyCode::Enter, 1);
+        empty.paths_mut().navigate(KeyCode::Enter, 1);
         assert!(screen(&empty, 48, 10)?.contains("No mounts in this view"));
         let mounts = [entry("/line\nbreak", EntryKind::Tmpfs { mode: None })];
         let entries = rows(Path::new("/"), &[], &mounts)?;
@@ -538,8 +484,8 @@ mod tests {
         let mut tree = Tree::new(&entries, View::Full, Types::ALL);
         // One step per tree level unfolds the whole branch.
         for _ in Path::new(leaf).ancestors() {
-            tree.navigate(KeyCode::End, 1);
-            tree.navigate(KeyCode::Right, 1);
+            tree.paths_mut().navigate(KeyCode::End, 1);
+            tree.paths_mut().navigate(KeyCode::Right, 1);
         }
         let narrow = screen(&tree, 32, 12)?;
         assert!(

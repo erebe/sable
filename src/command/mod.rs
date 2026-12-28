@@ -12,6 +12,7 @@ mod profile;
 mod remove;
 mod stop;
 mod systemd_service;
+mod tui;
 
 use crate::{
     cli::{Cli, Command},
