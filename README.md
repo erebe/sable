@@ -52,6 +52,7 @@ Use `sbl NAME` or `sbl launch NAME` to create or reopen a sandbox. Without a pro
 | `sbl diff NAME [-f PATH] [--plain]` | Browse added (A), modified (M), deleted (D) and replaced (R) paths under an absolute path (default `/`) in the [change browser](#browse-and-merge-changes). With `--plain` or redirected stdin or stdout, print one change per line. A running sandbox can change during inspection. The browser can also merge, with `-F` and the lock bypass on by default. |
 | `sbl merge NAME -f PATH [-F]` | Apply changes under an absolute path without asking; `-f /` applies everything. The path is required. `-F` or `--force` overrides timestamp conflicts. A busy sandbox is merged anyway, with a warning (see [Merge behavior](#merge-behavior)). To review and pick what to merge, use the [change browser](#browse-and-merge-changes) of `sbl diff`. |
 | `sbl completion bash` or `sbl completion fish` | Install Tab completion for the shell. See [Shell completion](#shell-completion). |
+| `sbl hyprland` | Move each window a sandbox opens to its own Hyprland workspace. See [Sandbox windows in Hyprland](#sandbox-windows-in-hyprland). |
 | `sbl remove NAME` or `sbl rm NAME` | Delete the saved sandbox unless it is locked. `-f` (`--force`) first [stops the launch](#stop-a-sandbox). |
 
 Both `diff` and `merge` accept `-f PATH` as shorthand for `--filter PATH`. Update any scripts that used `-f` for `--force` to use `-F` instead.
@@ -121,6 +122,20 @@ Tab then completes:
 - directories after `--sandbox-root` and `-f`/`--filter`.
 
 A sandbox named `completion` must now be opened with `sbl launch completion`, as with any name that matches a subcommand.
+
+### Sandbox windows in Hyprland
+
+A sandbox that mounts the host's Wayland socket opens its windows next to the host's, and Hyprland cannot tell them apart. `sbl hyprland` (or `sbl hyperland`) watches Hyprland's event socket and moves each new window whose process runs in `sbl-NAME.service` to the workspace `sbx-NAME`, without switching to it. Hyprland creates the workspace for the first window and removes it once the last one closes and you leave it, so it shows in your bar only while the sandbox has windows.
+
+The command runs until Hyprland exits. Start it from `hyprland.conf`:
+
+```ini
+exec-once = sbl hyprland
+# optional: keep a sandbox's workspace on one monitor
+workspace = name:sbx-demo, monitor:DP-2
+```
+
+It finds the sandbox from the process's cgroup, not its environment, so a sandboxed program cannot avoid the move by changing its variables. A window that cannot be moved prints a warning and the router goes on. Run it on the host: inside a sandbox, Hyprland's sockets and other processes' cgroups are usually out of reach.
 
 ## Launch profiles
 

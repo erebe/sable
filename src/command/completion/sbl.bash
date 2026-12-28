@@ -78,7 +78,7 @@ _sbl() {
         fi
         if [[ -z $cmd ]]; then
             case $word in
-                launch | list | ls | layout | profile | diff | merge | remove | rm | delete | stop | logs | completion | help)
+                launch | list | ls | layout | profile | diff | merge | remove | rm | delete | stop | logs | hyprland | hyperland | completion | help)
                     cmd=$word
                     continue
                     ;;
@@ -137,7 +137,7 @@ _sbl() {
     case $cmd in
         '')
             _sbl_add < <(_sbl_sandboxes)
-            _sbl_add <<<$'launch\nlist\nls\nlayout\nprofile\ndiff\nmerge\nremove\nrm\ndelete\nstop\nlogs\ncompletion\nhelp'
+            _sbl_add <<<$'launch\nlist\nls\nlayout\nprofile\ndiff\nmerge\nremove\nrm\ndelete\nstop\nlogs\nhyprland\ncompletion\nhelp'
             ;;
         launch)
             if ((pos == 0)); then
@@ -170,7 +170,7 @@ _sbl() {
             ((pos == 0)) && _sbl_add <<<$'bash\nfish'
             ;;
         help)
-            ((pos == 0)) && _sbl_add <<<$'launch\nlist\nlayout\nprofile\ndiff\nmerge\nremove\nstop\nlogs\ncompletion'
+            ((pos == 0)) && _sbl_add <<<$'launch\nlist\nlayout\nprofile\ndiff\nmerge\nremove\nstop\nlogs\nhyprland\ncompletion'
             ;;
     esac
 }

@@ -41,6 +41,7 @@ const DEFAULT_SANDBOX_ROOT: &str = "/workspaces";
   sbl merge demo -f \"$HOME/progs\"
   sbl rm demo
   sbl completion fish
+  sbl hyprland
 
 LLM agents: before writing or changing a launch profile, run 'sbl profile llm'
 and follow its guide.")]
@@ -167,6 +168,14 @@ pub(crate) enum Command {
         #[arg(short = 'n', long, value_name = "COUNT")]
         lines: Option<u32>,
     },
+    /// Move each window a sandbox opens to its own Hyprland workspace, sbx-NAME
+    ///
+    /// A window belongs to a sandbox when its process runs in the sandbox's service,
+    /// sbl-NAME.service. Hyprland creates the workspace for the first window and removes
+    /// it once the last one closes. Runs until Hyprland exits: start it from
+    /// hyprland.conf with 'exec-once = sbl hyprland'.
+    #[command(alias = "hyperland")]
+    Hyprland,
     /// Install shell completion for subcommands, options, sandbox and profile names
     #[command(
         after_help = "Bash loads the installed file through bash-completion. Without it, \

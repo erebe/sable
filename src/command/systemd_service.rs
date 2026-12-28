@@ -49,6 +49,24 @@ pub(super) fn unit(name: &str) -> String {
     format!("sbl-{name}.service")
 }
 
+/// Name of the sandbox whose service holds a process, from the content of its
+/// `/proc/PID/cgroup`. Unlike its environment, a sandboxed program cannot rewrite
+/// the cgroup it runs in, so this tells which launch a process belongs to.
+pub(super) fn sandbox_in_cgroup(cgroup: &str) -> Option<&str> {
+    cgroup
+        .lines()
+        .filter_map(|line| line.splitn(3, ':').nth(2))
+        .flat_map(|path| path.rsplit('/'))
+        .find_map(sandbox_of_unit)
+}
+
+/// The reverse of [`unit`].
+fn sandbox_of_unit(unit: &str) -> Option<&str> {
+    unit.strip_prefix("sbl-")?
+        .strip_suffix(".service")
+        .filter(|name| !name.is_empty())
+}
+
 /// Check that the manager is reachable and the unit name is free.
 pub(super) fn check_available(store: &Store, name: &str) -> Result<()> {
     ensure!(lookup(store, name)?.is_none(), "sandbox {name} is busy");
@@ -207,6 +225,25 @@ mod tests {
     #[test]
     fn unit_names_carry_the_sandbox_name() {
         assert_eq!(unit("my.box-1_a"), "sbl-my.box-1_a.service");
+    }
+
+    #[test]
+    fn a_process_in_a_sandbox_service_names_its_sandbox() {
+        for (cgroup, sandbox) in [
+            (
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/sbl-my.box-1_a.service\n",
+                Some("my.box-1_a"),
+            ),
+            ("0::/system.slice/sbl-demo.service\n", Some("demo")),
+            (
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/firefox.service\n",
+                None,
+            ),
+            ("0::/user.slice/user-1000.slice/sbl-.service\n", None),
+            ("0::/\n", None),
+        ] {
+            assert_eq!(sandbox_in_cgroup(cgroup), sandbox, "{cgroup}");
+        }
     }
 
     #[test]

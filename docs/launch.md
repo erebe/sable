@@ -162,6 +162,10 @@ Bubblewrap does not forward signals, and its PID namespace init ignores them. If
 
 Ctrl-C on the PTY targets its foreground process group. If that includes `bwrap`, the signal can kill Bubblewrap before the program cleans up.
 
+### Route windows in Hyprland
+
+The unit also identifies a launch's processes from outside. [`sbl hyprland`](../src/command/hyprland/mod.rs) reads `openwindow` events from Hyprland's event socket, asks the request socket for `j/clients` to get the window's PID, and looks for an `sbl-NAME.service` component in `/proc/PID/cgroup`. A match is moved with `movetoworkspacesilent name:sbx-NAME`. Every process of the launch, including the Podman service, stays in the unit's cgroup, which a sandboxed program cannot leave without asking a service manager to start a new unit. The router keeps no state: a window that has closed or cannot be moved is skipped with a warning.
+
 ## Follow one write through an overlay
 
 Suppose `HOME=/home/ada` and the [launch profile](../README.md#launch-profiles) contains the following entries.

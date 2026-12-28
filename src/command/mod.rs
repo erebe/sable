@@ -5,6 +5,7 @@ mod changes_view;
 mod completion;
 mod diff;
 mod hooks;
+mod hyprland;
 mod launch;
 mod layout;
 mod list;
@@ -43,5 +44,6 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             lines,
         } => systemd_service::logs(&name, follow, lines),
         Command::Completion { shell, print } => completion::run(shell, print),
+        Command::Hyprland => hyprland::run(),
     }
 }

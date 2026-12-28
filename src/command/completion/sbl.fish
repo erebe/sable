@@ -27,7 +27,7 @@ function __sbl_state
             continue
         end
         if test $cmd = -
-            if contains -- $word launch list ls layout profile diff merge remove rm delete stop logs completion help
+            if contains -- $word launch list ls layout profile diff merge remove rm delete stop logs hyprland hyperland completion help
                 set cmd $word
                 continue
             end
@@ -139,10 +139,11 @@ complete -c sbl -n '__sbl_at 0 -' -a merge -d 'Apply a sandbox\'s changes to the
 complete -c sbl -n '__sbl_at 0 -' -a 'remove rm delete' -d 'Delete a sandbox and its changes'
 complete -c sbl -n '__sbl_at 0 -' -a stop -d 'Stop a foreground or detached sandbox'
 complete -c sbl -n '__sbl_at 0 -' -a logs -d 'Read the user journal by sandbox name'
+complete -c sbl -n '__sbl_at 0 -' -a hyprland -d 'Move sandbox windows to their own Hyprland workspace'
 complete -c sbl -n '__sbl_at 0 -' -a completion -d 'Install shell completion'
 complete -c sbl -n '__sbl_at 0 -' -a help -d 'Print help for a subcommand'
 complete -c sbl -n '__sbl_at 0 - launch layout-view layout-add layout-remove profile-check diff merge remove rm delete stop logs' -a '(__sbl_sandboxes)' -d Sandbox
-complete -c sbl -n '__sbl_at 0 help' -a 'launch list layout profile diff merge remove stop logs completion'
+complete -c sbl -n '__sbl_at 0 help' -a 'launch list layout profile diff merge remove stop logs hyprland completion'
 
 # list
 complete -c sbl -n '__sbl_cmd list ls' -l plain -d 'Print names instead of opening the table'
