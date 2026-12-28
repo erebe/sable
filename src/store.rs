@@ -30,6 +30,8 @@ pub(crate) struct Store {
 pub(crate) struct Sandbox {
     path: PathBuf,
     _lock: File,
+    /// Another process held the lock and `Lock::IgnoreBusy` bypassed it.
+    bypassed_lock: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -165,7 +167,11 @@ impl Store {
         let path = self.inspect(name)?;
         let lock = lock_config(&path)?;
         check_layers(&path, false)?;
-        Ok(Sandbox { path, _lock: lock })
+        Ok(Sandbox {
+            path,
+            _lock: lock,
+            bypassed_lock: false,
+        })
     }
 
     pub(crate) fn open(&self, name: &str, mode: Mode) -> Result<Sandbox> {
@@ -173,7 +179,8 @@ impl Store {
     }
 
     /// Open an existing sandbox. With `Lock::IgnoreBusy`, the lock is still taken
-    /// when free, so only an existing holder is bypassed.
+    /// when free, so only an existing holder is bypassed: the caller reports it
+    /// through `Sandbox::bypassed_lock`, as a terminal browser cannot print.
     pub(crate) fn open_existing(&self, name: &str, lock: Lock) -> Result<Sandbox> {
         self.open_with(name, Mode::Modify, lock)
     }
@@ -204,21 +211,23 @@ impl Store {
             .truncate(false)
             .custom_flags(OFlags::NOFOLLOW.bits() as i32)
             .open(path.join(LOCK))?;
-        match lock.try_lock() {
-            Ok(()) => (),
-            Err(TryLockError::WouldBlock) if lock_policy == Lock::IgnoreBusy => {
-                eprintln!("Warning: sandbox {name} is busy, continuing without its lock");
-            }
+        let bypassed_lock = match lock.try_lock() {
+            Ok(()) => false,
+            Err(TryLockError::WouldBlock) if lock_policy == Lock::IgnoreBusy => true,
             Err(TryLockError::WouldBlock) => bail!("sandbox {name} is busy"),
             Err(TryLockError::Error(error)) => {
                 return Err(error).with_context(|| format!("locking sandbox {name}"));
             }
-        }
+        };
         if create {
             File::create_new(path.join(CREATED))?;
         }
         check_layers(&path, create)?;
-        Ok(Sandbox { path, _lock: lock })
+        Ok(Sandbox {
+            path,
+            _lock: lock,
+            bypassed_lock,
+        })
     }
 }
 
@@ -283,6 +292,11 @@ fn check_layers(path: &Path, create: bool) -> Result<()> {
 }
 
 impl Sandbox {
+    /// Whether another process holds the lock this sandbox was opened without.
+    pub(crate) fn bypassed_lock(&self) -> bool {
+        self.bypassed_lock
+    }
+
     /// The sandbox directory, for display and for the `SANDBOX` variable.
     pub(crate) fn path(&self) -> &Path {
         &self.path
@@ -466,8 +480,17 @@ mod tests {
         let holder = store.open("demo", Mode::Create)?;
         let error = store.open("demo", Mode::Modify).err().context("opened")?;
         assert!(error.to_string().contains("busy"), "{error}");
-        store.open_existing("demo", Lock::IgnoreBusy)?;
+        assert!(
+            store
+                .open_existing("demo", Lock::IgnoreBusy)?
+                .bypassed_lock()
+        );
         drop(holder);
+        assert!(
+            !store
+                .open_existing("demo", Lock::IgnoreBusy)?
+                .bypassed_lock()
+        );
         store.open_existing("demo", Lock::Required)?;
         Ok(())
     }

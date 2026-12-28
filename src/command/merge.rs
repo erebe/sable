@@ -25,7 +25,14 @@ pub(super) fn run(
     yes: bool,
     lock: Lock,
 ) -> Result<()> {
-    let mut merger = Merger::new(store, store.open_existing(&selection.name, lock)?)?;
+    let sandbox = store.open_existing(&selection.name, lock)?;
+    if sandbox.bypassed_lock() {
+        eprintln!(
+            "Warning: sandbox {} is busy, continuing without its lock",
+            selection.name
+        );
+    }
+    let mut merger = Merger::new(store, sandbox)?;
     let pending = merger.pending(&selection.filter, force)?;
     if pending.changes.is_empty() {
         println!("nothing to merge");
