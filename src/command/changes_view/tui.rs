@@ -234,8 +234,8 @@ fn keys(screen: &Screen, width: u16) -> &'static str {
         (" type to filter  Enter keep  Esc clear", "")
     } else {
         (
-            " / filter  p host↔sandbox  o overlays  v diff  m merge here  M merge all  F force  L lock  r rescan  q quit",
-            " / filter  p paths  v diff  m/M merge  F/L  q quit",
+            " / filter  p host↔sandbox  o overlays  d diff  m merge here  M merge all  F force  L lock  r rescan  q quit",
+            " / filter  p paths  d diff  m/M merge  F/L  q quit",
         )
     };
     if narrow.is_empty() || usize::from(width) >= wide.chars().count() {

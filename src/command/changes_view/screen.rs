@@ -193,7 +193,7 @@ impl Screen {
                 Err(error) => self.status = Some(Status::Error(error.clone())),
             },
             Char('r') => return Step::Rescan,
-            Char('v') => return self.view(),
+            Char('d') => return self.view(),
             Enter
                 if self
                     .with_tree(|tree| tree.current_index().is_some_and(|i| !tree.is_branch(i))) =>
@@ -560,7 +560,7 @@ pub(super) mod tests {
         screen.key(Down, 1);
         screen.key(Down, 1);
         assert_eq!(current(&screen), Path::new("/src/app"));
-        let Step::View(changes) = screen.key(Char('v'), 1) else {
+        let Step::View(changes) = screen.key(Char('d'), 1) else {
             panic!("expected a view");
         };
         let paths: Vec<_> = changes.iter().map(|change| change.path.clone()).collect();
