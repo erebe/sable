@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{self, IsTerminal, Write},
     os::unix::ffi::OsStrExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::SystemTime,
 };
@@ -14,7 +14,7 @@ use std::{
 use crate::{
     changes::{self, Change, Op, metadata},
     cli::ChangeSelection,
-    store::{Lock, Store},
+    store::{Lock, Sandbox, Store},
 };
 
 pub(super) fn run(
@@ -24,25 +24,22 @@ pub(super) fn run(
     yes: bool,
     lock: Lock,
 ) -> Result<()> {
-    let sandbox = store.open_existing(&selection.name, lock)?;
-    let filter = selection.filter.as_path();
-    let upper = sandbox.upper();
-    let baseline = sandbox.baseline()?;
-    let changes = changes::scan(&upper, filter)?;
-    if changes.is_empty() {
+    let mut merger = Merger::new(store, store.open_existing(&selection.name, lock)?)?;
+    let pending = merger.pending(&selection.filter, force)?;
+    if pending.changes.is_empty() {
         println!("nothing to merge");
         return Ok(());
     }
-    validate(&changes, store.root(), baseline, force)?;
+    pending.refuse_conflicts()?;
     if !yes {
         ensure!(
             io::stdin().is_terminal(),
             "not a terminal, pass -y to merge without asking"
         );
-        changes::print(&changes);
+        changes::print(&pending.changes);
         eprint!(
             "Apply these {} change(s) to the real disk? [y/N] ",
-            changes.len()
+            pending.changes.len()
         );
         let mut line = String::new();
         io::stdin().read_line(&mut line)?;
@@ -50,26 +47,103 @@ pub(super) fn run(
             line.trim().eq_ignore_ascii_case("y"),
             "aborted, nothing merged"
         );
-        ensure!(
-            changes == changes::scan(&upper, filter)?,
-            "changes differ from preview, retry merge"
-        );
-        validate(&changes, store.root(), baseline, force)?;
+        merger.recheck(&pending, force)?;
     }
-    apply(&changes, &upper)
-        .context("merge failed, some host changes may already have been applied")?;
-    if filter == Path::new("/") {
-        sandbox.mark_merged()?;
-    }
+    merger.commit(&pending)?;
     println!(
         "merged {} change(s). Saved overlay retained at {}",
-        changes.len(),
-        sandbox.path().display()
+        pending.changes.len(),
+        merger.sandbox.path().display()
     );
     Ok(())
 }
 
-fn validate(changes: &[Change], store: &Path, baseline: SystemTime, force: bool) -> Result<()> {
+/// A locked sandbox whose changes can be merged, in parts or all at once.
+pub(super) struct Merger {
+    sandbox: Sandbox,
+    store_root: PathBuf,
+    baseline: SystemTime,
+}
+
+/// The changes under a filter, as scanned and checked before asking to merge them.
+pub(super) struct Pending {
+    pub filter: PathBuf,
+    pub changes: Vec<Change>,
+    /// Host paths changed since the baseline, empty when forced.
+    pub conflicts: Vec<PathBuf>,
+}
+
+impl Pending {
+    /// Refuse to merge over host paths changed since the baseline.
+    pub(super) fn refuse_conflicts(&self) -> Result<()> {
+        if self.conflicts.is_empty() {
+            return Ok(());
+        }
+        let paths: Vec<_> = self
+            .conflicts
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        bail!(
+            "host paths changed since sandbox creation or last merge, nothing merged (use --force to override)\n{}",
+            paths.join("\n")
+        )
+    }
+}
+
+impl Merger {
+    /// Hold the sandbox, and so its lock, until the merger is dropped.
+    pub(super) fn new(store: &Store, sandbox: Sandbox) -> Result<Self> {
+        Ok(Self {
+            baseline: sandbox.baseline()?,
+            store_root: store.root().to_owned(),
+            sandbox,
+        })
+    }
+
+    /// Scan the changes under `filter` and check that they can be applied. Forcing
+    /// skips the search for conflicts.
+    pub(super) fn pending(&self, filter: &Path, force: bool) -> Result<Pending> {
+        let changes = changes::scan(&self.sandbox.upper(), filter)?;
+        let conflicts = validate(&changes, &self.store_root, self.baseline, force)?;
+        Ok(Pending {
+            filter: filter.to_owned(),
+            changes,
+            conflicts,
+        })
+    }
+
+    /// Scan again after the user confirmed, and refuse if the changes moved or a
+    /// conflict appeared since the preview.
+    pub(super) fn recheck(&self, preview: &Pending, force: bool) -> Result<()> {
+        let pending = self.pending(&preview.filter, force)?;
+        ensure!(
+            pending.changes == preview.changes,
+            "changes differ from preview, retry merge"
+        );
+        pending.refuse_conflicts()
+    }
+
+    /// Apply the changes to the host. Only a full merge moves the conflict baseline.
+    pub(super) fn commit(&mut self, pending: &Pending) -> Result<()> {
+        apply(&pending.changes, &self.sandbox.upper())
+            .context("merge failed, some host changes may already have been applied")?;
+        if pending.filter == Path::new("/") {
+            self.sandbox.mark_merged()?;
+            self.baseline = self.sandbox.baseline()?;
+        }
+        Ok(())
+    }
+}
+
+/// Refuse changes that would write the store or through a symlink, or that the
+/// caller cannot write. Return the host paths changed since `baseline`.
+fn validate(
+    changes: &[Change],
+    store: &Path,
+    baseline: SystemTime,
+    force: bool,
+) -> Result<Vec<PathBuf>> {
     let mut conflicts = Vec::new();
     for change in changes {
         let path = &change.path;
@@ -92,16 +166,10 @@ fn validate(changes: &[Change], store: &Path, baseline: SystemTime, force: bool)
         access(parent, Access::WRITE_OK | Access::EXEC_OK)
             .with_context(|| format!("cannot write to {}, nothing merged", parent.display()))?;
         if !force && change.op != Op::Add && newer(path, baseline)? {
-            conflicts.push(path.display().to_string());
+            conflicts.push(path.clone());
         }
     }
-    if !conflicts.is_empty() {
-        bail!(
-            "host paths changed since sandbox creation or last merge, nothing merged (use --force to override)\n{}",
-            conflicts.join("\n")
-        );
-    }
-    Ok(())
+    Ok(conflicts)
 }
 
 // Removing or replacing a directory would also discard edits to its contents.
