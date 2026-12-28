@@ -128,16 +128,29 @@ fn visit(
             Some(_) if attr("opaque")?.as_deref() == Some(b"y") => Some(Op::Replace),
             Some(_) => None,
         };
-        if let Some(op) = op {
+        if !directory {
+            out.extend(op.map(|op| Change {
+                op,
+                path,
+                directory,
+            }));
+            continue;
+        }
+        let mut children = Vec::new();
+        visit(&src, &path, filter, op.is_some(), &mut children)?;
+        // An added directory with nothing to merge below it, often a mount point
+        // that Bubblewrap created, would only leave an empty directory on the
+        // host. A replaced one stays: merging it removes the host's content.
+        if let Some(op) = op
+            && !(op == Op::Add && children.is_empty())
+        {
             out.push(Change {
                 op,
-                path: path.clone(),
+                path,
                 directory,
             });
         }
-        if directory {
-            visit(&src, &path, filter, op.is_some(), out)?;
-        }
+        out.extend(children);
     }
     Ok(())
 }

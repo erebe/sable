@@ -481,6 +481,34 @@ fn checks_conflicts_and_requires_a_filter() {
 }
 
 #[test]
+fn added_directories_without_content_are_omitted() {
+    let f = Fixture::new();
+    let upper = f.populate();
+    for dir in ["empty", "nested/a/b", "full", "gone", "opaque"] {
+        fs::create_dir_all(upper.join(dir)).unwrap();
+    }
+    fs::write(upper.join("full/file"), "new").unwrap();
+    // A whiteout in a new directory has nothing to delete on the host.
+    fs::write(upper.join("gone/deleted"), "").unwrap();
+    xattr::set(upper.join("gone/deleted"), "user.overlay.whiteout", b"y").unwrap();
+    // An empty opaque directory still replaces the host's content.
+    fs::create_dir(f.host.join("opaque")).unwrap();
+    fs::write(f.host.join("opaque/old"), "host").unwrap();
+    xattr::set(upper.join("opaque"), "user.overlay.opaque", b"y").unwrap();
+    let host = f.host.display();
+    assert_eq!(
+        f.ok(&["diff", "demo", "--plain"]),
+        format!("A {host}/full/\nA {host}/full/file\nR {host}/opaque/\n")
+    );
+    f.ok(&["merge", "demo", "-f", "/"]);
+    assert_eq!(fs::read_to_string(f.host.join("full/file")).unwrap(), "new");
+    for dir in ["empty", "nested", "gone"] {
+        assert!(!f.host.join(dir).exists(), "{dir}");
+    }
+    assert!(!f.host.join("opaque/old").exists());
+}
+
+#[test]
 fn distinguishes_opaque_directories_from_whiteout_hints() {
     let f = Fixture::new();
     let upper = f.populate();
