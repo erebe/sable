@@ -1,10 +1,10 @@
 //! Draw the change tree and run the browser's steps until the user quits.
 
 use super::{
-    Source, load,
+    load,
     model::{Entry, PathMode},
     pager,
-    screen::{Dialog, Locations, Mode, Screen, Step},
+    screen::{Dialog, Locations, Screen, Step},
 };
 use crate::{
     changes::Op,
@@ -28,21 +28,20 @@ use ratatui::{
 };
 use std::path::Path;
 
-/// Run the browser and return how many host paths it merged.
+/// Run the browser until the user quits.
 pub(super) fn run(
     terminal: &mut DefaultTerminal,
     mut screen: Screen,
     store: &Store,
     upper: &Path,
     config: &Path,
-    mut source: Source,
-) -> Result<usize> {
+) -> Result<()> {
     let mut table = TableState::default();
     loop {
         let mut page = 1;
         terminal.draw(|frame| page = draw(frame, &screen, &mut table))?;
         let key = match tui::read_input()? {
-            Input::Quit => return Ok(screen.merged.len()),
+            Input::Quit => return Ok(()),
             Input::Redraw => continue,
             Input::Paste(text) => {
                 screen.paste(&text);
@@ -52,7 +51,7 @@ pub(super) fn run(
         };
         match screen.key(key, page) {
             Step::Stay => (),
-            Step::Quit => return Ok(screen.merged.len()),
+            Step::Quit => return Ok(()),
             Step::Rescan => match load(upper, &screen.scope, config) {
                 Ok((entries, mapping)) => {
                     screen.reload(entries, mapping);
@@ -72,7 +71,7 @@ pub(super) fn run(
             Step::Merge(filter) => {
                 let force = screen.force;
                 let lock = screen.lock;
-                let scan = with_merger(store, &screen.name, lock, &mut source, |merger| {
+                let scan = with_merger(store, &screen.name, lock, |merger| {
                     merger.pending(&filter, force)
                 });
                 match scan {
@@ -83,7 +82,7 @@ pub(super) fn run(
             Step::Commit { pending, force } => {
                 let force = force || screen.force;
                 let lock = screen.lock;
-                let result = with_merger(store, &screen.name, lock, &mut source, |merger| {
+                let result = with_merger(store, &screen.name, lock, |merger| {
                     merger.recheck(&pending, force)?;
                     merger.commit(&pending)
                 });
@@ -96,20 +95,16 @@ pub(super) fn run(
     }
 }
 
-/// Run `act` on the merger `sbl merge` holds, or, in `sbl diff`, on one opened
-/// for this operation only, so the browser holds the lock just while it merges.
-/// `Merger::recheck` makes a commit refuse changes that moved since the scan.
+/// Run `act` on a merger opened for this operation only, so the browser holds
+/// the lock just while it merges. `Merger::recheck` makes a commit refuse
+/// changes that moved since the scan.
 fn with_merger<R>(
     store: &Store,
     name: &str,
     lock: Lock,
-    source: &mut Source,
     act: impl FnOnce(&mut Merger) -> Result<R>,
 ) -> Result<R> {
-    match source {
-        Source::Merge { merger, .. } => act(merger),
-        Source::Inspect => act(&mut Merger::new(store, store.open_existing(name, lock)?)?),
-    }
+    act(&mut Merger::new(store, store.open_existing(name, lock)?)?)
 }
 
 /// Draw the screen and return the page size for PageUp and PageDown.
@@ -181,13 +176,11 @@ fn title(screen: &Screen, width: u16) -> Line<'_> {
     }
     title.push_span(screen.name.as_str().bold());
     title.push_span("  ·  ".dark_gray());
-    title.push_span(format!("{} ", screen.mode.label()).light_yellow().bold());
-    title.push_span("· ".dark_gray());
     title.push_span(format!("{} ", screen.paths.label()));
     if screen.force {
         title.push_span("· force ".light_red());
     }
-    if screen.mode == Mode::Diff && screen.lock == Lock::IgnoreBusy {
+    if screen.lock == Lock::IgnoreBusy {
         title.push_span("· no lock ".light_red());
     }
     if !screen.query.is_empty() {
@@ -237,16 +230,13 @@ fn status_line(screen: &Screen) -> Line<'_> {
 
 /// The full key help when it fits the width, otherwise the short one.
 fn keys(screen: &Screen, width: u16) -> &'static str {
-    let (wide, narrow) = match (screen.prompt, screen.mode) {
-        (true, _) => (" type to filter  Enter keep  Esc clear", ""),
-        (false, Mode::Diff) => (
+    let (wide, narrow) = if screen.prompt {
+        (" type to filter  Enter keep  Esc clear", "")
+    } else {
+        (
             " / filter  p host↔sandbox  o overlays  v diff  m merge here  M merge all  F force  L lock  r rescan  q quit",
             " / filter  p paths  v diff  m/M merge  F/L  q quit",
-        ),
-        (false, Mode::Merge) => (
-            " / filter  p host↔sandbox  o overlays  v diff  m merge here  M merge all  F force  r rescan  q quit",
-            " / filter  p paths  v diff  m/M merge  F force  q quit",
-        ),
+        )
     };
     if narrow.is_empty() || usize::from(width) >= wide.chars().count() {
         wide
@@ -358,12 +348,11 @@ fn settings(screen: &Screen) -> Line<'static> {
     } else {
         "force off"
     };
-    let text = match (screen.mode, screen.lock) {
-        (Mode::Merge, _) => force.to_owned(),
-        (Mode::Diff, Lock::IgnoreBusy) => format!("{force} · lock ignored"),
-        (Mode::Diff, Lock::Required) => format!("{force} · lock required"),
+    let lock = match screen.lock {
+        Lock::IgnoreBusy => "lock ignored",
+        Lock::Required => "lock required",
     };
-    Line::from(text).light_red()
+    Line::from(format!("{force} · {lock}")).light_red()
 }
 
 fn confirm(frame: &mut Frame, screen: &Screen, pending: &Pending) {
@@ -496,22 +485,27 @@ mod tests {
 
     #[test]
     fn three_levels_are_open_and_rows_show_their_change() -> Result<()> {
-        let screen = screen(Mode::Merge);
-        let text = render(&screen, 100, 16)?;
-        assert!(text.contains("demo") && text.contains("Merge"), "{text}");
+        let screen = screen();
+        let text = render(&screen, 120, 16)?;
+        assert!(
+            text.contains("demo") && text.contains("host paths"),
+            "{text}"
+        );
         assert!(text.contains("README.md") && text.contains("▸ a"), "{text}");
         assert!(!text.contains("new.rs"), "{text}");
         assert!(text.contains("1 A · 2 M · 1 D"), "{text}");
         assert!(
-            text.contains("m merge here") && text.contains("M merge all"),
+            text.contains("m merge here") && text.contains("L lock"),
             "{text}"
         );
+        // The short help replaces the long one when it does not fit.
+        assert!(render(&screen, 80, 16)?.contains("m/M merge  F/L"));
         Ok(())
     }
 
     #[test]
     fn details_show_both_paths_and_the_overlay() -> Result<()> {
-        let mut screen = screen(Mode::Diff);
+        let mut screen = screen();
         for _ in 0..3 {
             screen.key(Down, 1);
         }
@@ -521,7 +515,7 @@ mod tests {
             text.contains("Sandbox  /work/app/README.md  · overlay of /src/app"),
             "{text}"
         );
-        assert!(text.contains("Diff") && text.contains("no lock"), "{text}");
+        assert!(text.contains("force") && text.contains("no lock"), "{text}");
         screen.key(Char('p'), 1);
         let text = render(&screen, 100, 16)?;
         assert!(
@@ -533,7 +527,7 @@ mod tests {
 
     #[test]
     fn the_filter_prompt_and_dialogs_are_drawn() -> Result<()> {
-        let mut screen = screen(Mode::Merge);
+        let mut screen = screen();
         screen.key(Char('/'), 1);
         screen.paste("zzz");
         let text = render(&screen, 100, 16)?;
@@ -565,7 +559,7 @@ mod tests {
 
     #[test]
     fn confirmation_shows_host_and_sandbox_paths_and_settings() -> Result<()> {
-        let mut screen = screen(Mode::Diff);
+        let mut screen = screen();
         let pending = |filter: &str| Pending {
             filter: filter.into(),
             changes: vec![change(Op::Modify, "/src/app/a/x")],
@@ -589,7 +583,7 @@ mod tests {
 
     #[test]
     fn merged_changes_are_marked_and_small_screens_are_safe() -> Result<()> {
-        let mut screen = screen(Mode::Merge);
+        let mut screen = screen();
         screen.merged(&Pending {
             filter: "/src/app/README.md".into(),
             changes: vec![change(Op::Delete, "/src/app/README.md")],
@@ -598,13 +592,7 @@ mod tests {
         let text = render(&screen, 100, 16)?;
         assert!(text.contains("✓D") && text.contains("1 merged"), "{text}");
         render(&screen, 4, 2)?;
-        let empty = Screen::new(
-            Mode::Diff,
-            "demo",
-            Path::new("/"),
-            Vec::new(),
-            Err("broken".into()),
-        );
+        let empty = Screen::new("demo", Path::new("/"), Vec::new(), Err("broken".into()));
         assert!(render(&empty, 60, 12)?.contains("No changes under /"));
         Ok(())
     }
@@ -615,7 +603,7 @@ mod tests {
             vec![change(Op::Add, "/line\nbreak")],
             &Default::default(),
         );
-        let screen = Screen::new(Mode::Diff, "demo", Path::new("/"), entries, Err("x".into()));
+        let screen = Screen::new("demo", Path::new("/"), entries, Err("x".into()));
         assert!(render(&screen, 60, 12)?.contains("line\\nbreak"));
         Ok(())
     }

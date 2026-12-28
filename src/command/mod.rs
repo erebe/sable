@@ -17,7 +17,7 @@ mod tui;
 
 use crate::{
     cli::{Cli, Command},
-    store::{Lock, Store},
+    store::Store,
 };
 use anyhow::Result;
 
@@ -32,18 +32,10 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
         Command::Profile(command) => profile::run(command),
         Command::Diff { selection, plain } => diff::run(&store, selection, plain),
         Command::Merge {
-            selection,
+            name,
+            filter,
             force,
-            yes,
-            unsafe_ignore_lock,
-        } => {
-            let lock = if unsafe_ignore_lock {
-                Lock::IgnoreBusy
-            } else {
-                Lock::Required
-            };
-            merge::run(&store, selection, force, yes, lock)
-        }
+        } => merge::run(&store, &name, &filter, force),
         Command::Stop { name } => stop::stop(&store, &name),
         Command::Logs {
             name,

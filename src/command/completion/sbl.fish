@@ -171,8 +171,6 @@ complete -c sbl -n __sbl_in_program -a '(__sbl_complete_program)'
 complete -c sbl -n '__sbl_cmd diff merge' -s f -l filter -x -a '(__fish_complete_directories)' -d 'Only this absolute path'
 complete -c sbl -n '__sbl_cmd diff' -l plain -d 'Print changes instead of opening the tree'
 complete -c sbl -n '__sbl_cmd merge' -s F -l force -d 'Allow overwriting newer host files'
-complete -c sbl -n '__sbl_cmd merge' -s y -l yes -d 'Merge without prompting'
-complete -c sbl -n '__sbl_cmd merge' -l unsafe-ignore-lock -d 'Merge even when the sandbox is busy'
 
 # logs
 complete -c sbl -n '__sbl_cmd logs' -s f -l follow -d 'Keep printing new output'

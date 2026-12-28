@@ -120,23 +120,21 @@ pub(crate) enum Command {
         #[arg(long)]
         plain: bool,
     },
-    /// Apply a sandbox's changes to the host filesystem
+    /// Apply a sandbox's changes under a host path to the host filesystem
     ///
-    /// In a terminal, browse the changes as a tree and merge a subtree (m) or all of
-    /// them (M). With -y, merge everything without asking.
+    /// Merges without asking, even while the sandbox runs: writes it makes during
+    /// the merge can be copied half-written or missed. To review and pick what to
+    /// merge, use 'sbl diff' in a terminal.
     Merge {
-        #[command(flatten)]
-        selection: ChangeSelection,
+        #[arg(value_parser = name)]
+        name: String,
+        /// Apply only this absolute path and its descendants ('/' for everything)
+        #[arg(short, long, value_name = "PATH", required = true,
+              value_parser = PathBufValueParser::new().try_map(absolute_path))]
+        filter: PathBuf,
         /// Allow overwriting newer host files
         #[arg(short = 'F', long)]
         force: bool,
-        /// Merge without prompting for confirmation
-        #[arg(short, long)]
-        yes: bool,
-        /// Merge even when another process holds the sandbox lock, such as the running
-        /// sandbox. Its concurrent writes can be copied half-written or missed.
-        #[arg(long)]
-        unsafe_ignore_lock: bool,
     },
     /// Delete a sandbox and all its saved changes, then run its post_delete hook
     ///

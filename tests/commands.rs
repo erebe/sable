@@ -273,7 +273,7 @@ fn management_commands_require_subcommand_syntax() {
     f.err(&["other", "rm", "demo"]);
     assert_eq!(f.ok(&["list"]), "demo\n");
     assert_eq!(f.ok(&["diff", "demo"]), "");
-    assert_eq!(f.ok(&["merge", "demo", "-y"]), "nothing to merge\n");
+    assert_eq!(f.ok(&["merge", "demo", "-f", "/"]), "nothing to merge\n");
     f.ok(&["rm", "demo"]);
     assert_eq!(f.ok(&["list"]), "");
 }
@@ -328,11 +328,7 @@ fn refuses_symlinks_and_locked_sandboxes() {
     f.err(&["rm", "alias"]);
     let lock = fs::File::create(f.store.join("demo/.lock")).unwrap();
     lock.lock().unwrap();
-    for args in [
-        &["merge", "demo", "-y"][..],
-        &["rm", "demo"],
-        &["demo", "true"],
-    ] {
+    for args in [&["rm", "demo"][..], &["demo", "true"]] {
         assert!(f.err(args).contains("busy"));
     }
     assert_eq!(f.ok(&["list"]), "demo\n");
@@ -343,29 +339,24 @@ fn refuses_symlinks_and_locked_sandboxes() {
 }
 
 #[test]
-fn merge_can_ignore_a_busy_lock_only_when_asked() -> std::io::Result<()> {
+fn merge_bypasses_a_busy_lock_with_a_warning() -> std::io::Result<()> {
     let f = Fixture::new();
     let upper = f.populate();
     fs::write(upper.join("file"), "new")?;
     let lock = fs::File::create(f.store.join("demo/.lock"))?;
     lock.lock()?;
-    assert!(f.err(&["merge", "demo", "-y"]).contains("busy"));
-    assert!(!f.host.join("file").exists());
-    let output = f
-        .command()
-        .args(["merge", "demo", "-y", "--unsafe-ignore-lock"])
-        .output()?;
+    let output = f.command().args(["merge", "demo", "-f", "/"]).output()?;
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(success(output).contains("merged 1 change(s)"));
     assert!(stderr.contains("continuing without its lock"), "{stderr}");
     assert_eq!(fs::read_to_string(f.host.join("file"))?, "new");
-    // The flag does not loosen other commands.
+    // Other commands still refuse a busy sandbox.
     assert!(f.err(&["rm", "demo"]).contains("busy"));
     drop(lock);
     // A free lock is still taken, so no warning is printed.
     let output = f
         .command()
-        .args(["merge", "demo", "-Fy", "--unsafe-ignore-lock"])
+        .args(["merge", "demo", "-F", "-f", "/"])
         .output()?;
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
@@ -411,7 +402,7 @@ fn merge_filter_selects_a_subtree_and_preserves_other_conflicts() {
     fs::write(f.host.join("project-old"), "host").unwrap();
 
     let prefix = f.host.join("project");
-    let output = f.ok(&["merge", "demo", "-f", prefix.to_str().unwrap(), "-y"]);
+    let output = f.ok(&["merge", "demo", "-f", prefix.to_str().unwrap()]);
     assert!(output.contains("merged 3 change(s)"));
     assert_eq!(
         fs::read_to_string(prefix.join("sub/file")).unwrap(),
@@ -422,7 +413,7 @@ fn merge_filter_selects_a_subtree_and_preserves_other_conflicts() {
         "host"
     );
     assert_eq!(fs::metadata(stamp).unwrap().modified().unwrap(), baseline);
-    assert!(f.err(&["merge", "demo", "-y"]).contains("project-old"));
+    assert!(f.err(&["merge", "demo", "-f", "/"]).contains("project-old"));
 }
 
 #[test]
@@ -434,7 +425,7 @@ fn merge_filter_skips_unrelated_overlay_errors_and_handles_no_matches() {
     fs::write(upper.join("file"), "selected").unwrap();
     let merge = |name| {
         let path = f.host.join(name);
-        f.ok(&["merge", "demo", "--filter", path.to_str().unwrap(), "-y"])
+        f.ok(&["merge", "demo", "--filter", path.to_str().unwrap()])
     };
     assert_eq!(merge("missing"), "nothing to merge\n");
     assert!(!f.host.join("file").exists());
@@ -454,13 +445,13 @@ fn filtered_deletion_does_not_replace_an_opaque_parent() {
     fs::write(upper.join("delete"), "").unwrap();
     xattr::set(upper.join("delete"), "user.overlay.whiteout", b"y").unwrap();
 
-    f.ok(&["merge", "demo", "-f", target.to_str().unwrap(), "-Fy"]);
+    f.ok(&["merge", "demo", "-f", target.to_str().unwrap(), "-F"]);
     assert!(!target.exists());
     assert_eq!(fs::read_to_string(f.host.join("keep")).unwrap(), "host");
 }
 
 #[test]
-fn checks_conflicts_and_requires_explicit_confirmation() {
+fn checks_conflicts_and_requires_a_filter() {
     let f = Fixture::new();
     let upper = f.populate();
     let file = f.host.join("file name");
@@ -471,16 +462,20 @@ fn checks_conflicts_and_requires_explicit_confirmation() {
         .unwrap();
     fs::write(upper.join("file name"), "edit").unwrap();
     fs::write(upper.join("another"), "new").unwrap();
-    assert!(f.err(&["merge", "demo", "-y"]).contains("nothing merged"));
-    f.err(&["merge", "demo", "-f"]);
-    f.err(&["merge", "demo", "-fy"]);
     assert!(
-        f.err(&["merge", "demo", "--force"])
-            .contains("not a terminal")
+        f.err(&["merge", "demo", "-f", "/"])
+            .contains("nothing merged")
     );
+    f.err(&["merge", "demo", "-f"]);
+    for args in [&["merge", "demo"][..], &["merge", "demo", "--force"]] {
+        assert!(f.err(args).contains("--filter <PATH>"));
+    }
+    for removed in ["-y", "--yes", "--unsafe-ignore-lock"] {
+        f.err(&["merge", "demo", "-f", "/", removed]);
+    }
     assert_eq!(fs::read_to_string(&file).unwrap(), "host");
     assert!(!f.host.join("another").exists());
-    f.ok(&["merge", "demo", "-Fy"]);
+    f.ok(&["merge", "demo", "-F", "-f", "/"]);
     assert_eq!(fs::read_to_string(file).unwrap(), "edit");
     assert_eq!(fs::read_to_string(f.host.join("another")).unwrap(), "new");
 }
@@ -508,7 +503,10 @@ fn distinguishes_opaque_directories_from_whiteout_hints() {
         )
     );
     xattr::set(upper.join("normal"), "user.overlay.redirect", b"other").unwrap();
-    assert!(f.err(&["merge", "demo", "-Fy"]).contains("redirect"));
+    assert!(
+        f.err(&["merge", "demo", "-F", "-f", "/"])
+            .contains("redirect")
+    );
     assert!(f.host.join("opaque").exists());
 }
 
@@ -522,7 +520,7 @@ fn replaces_links_without_changing_their_targets() {
     let upper = f.populate();
     fs::write(upper.join("link"), "replacement").unwrap();
     symlink("link", upper.join("other")).unwrap();
-    f.ok(&["merge", "demo", "-y"]);
+    f.ok(&["merge", "demo", "-f", "/"]);
     assert_eq!(
         fs::read_to_string(f.host.join("other")).unwrap(),
         "replacement"
@@ -774,7 +772,7 @@ fn named_sandbox_round_trip() {
             "D {path}/delete\nM {path}/modify\nA {path}/new file\nR {path}/replace/\nA {path}/replace/new\n"
         )
     );
-    f.ok(&["merge", "demo", "-y"]);
+    f.ok(&["merge", "demo", "-f", "/"]);
     assert_eq!(fs::read_to_string(host.join("modify")).unwrap(), "new");
     assert!(!host.join("delete").exists());
     assert!(host.join("replace/new").exists());
@@ -914,7 +912,7 @@ layout:
                 f.ok(&["diff", mode]),
                 format!("M {}/note\n", project.display())
             );
-            f.ok(&["merge", mode, "-y"]);
+            f.ok(&["merge", mode, "-f", "/"]);
             assert_eq!(fs::read_to_string(project.join("note")).unwrap(), "changed");
         }
     }
@@ -2210,7 +2208,7 @@ layout:
         f.ok(&["diff", "demo"]),
         format!("M {}/toto/file\n", home.display())
     );
-    f.ok(&["merge", "demo", "-y"]);
+    f.ok(&["merge", "demo", "-f", "/"]);
     assert_eq!(
         fs::read_to_string(home.join("toto/file")).unwrap(),
         "edited"

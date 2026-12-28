@@ -27,7 +27,7 @@ To try it, pick an unused sandbox name and a path in your home directory.
 "$bin" diff experiment
 ```
 
-Review the changes before deciding whether to merge. In a terminal, `diff` and `merge` open the [change browser](#browse-and-merge-changes), which asks before each merge. Removing the sandbox discards its saved overlay and leaves any previously merged changes on the host.
+Review the changes before deciding whether to merge. In a terminal, `diff` opens the [change browser](#browse-and-merge-changes), which merges what you pick after asking; `merge` applies a path without asking. Removing the sandbox discards its saved overlay and leaves any previously merged changes on the host.
 
 ```sh
 "$bin" merge experiment
@@ -50,13 +50,13 @@ Use `sbl NAME` or `sbl launch NAME` to create or reopen a sandbox. Without a pro
 | `sbl layout add NAME TYPE PATH [DST]` | Append an explicit mount to an existing sandbox, applied from its next launch. |
 | `sbl layout remove NAME DST` or `sbl layout rm NAME DST` | Remove an explicit mount by its sandbox destination, effective on the next launch. |
 | `sbl diff NAME [-f PATH] [--plain]` | Browse added (A), modified (M), deleted (D) and replaced (R) paths under an absolute path (default `/`) in the [change browser](#browse-and-merge-changes). With `--plain` or redirected stdin or stdout, print one change per line. A running sandbox can change during inspection. The browser can also merge, with `-F` and the lock bypass on by default. |
-| `sbl merge NAME [-f PATH] [-F] [-y] [--unsafe-ignore-lock]` | Apply changes under an absolute path (default `/`). In a terminal, pick what to merge in the [change browser](#browse-and-merge-changes). `-F` or `--force` overrides timestamp conflicts. `-y` merges everything without asking and is required without a terminal. `--unsafe-ignore-lock` merges even when the sandbox is busy (see [Merge behavior](#merge-behavior)). |
+| `sbl merge NAME -f PATH [-F]` | Apply changes under an absolute path without asking; `-f /` applies everything. The path is required. `-F` or `--force` overrides timestamp conflicts. A busy sandbox is merged anyway, with a warning (see [Merge behavior](#merge-behavior)). To review and pick what to merge, use the [change browser](#browse-and-merge-changes) of `sbl diff`. |
 | `sbl completion bash` or `sbl completion fish` | Install Tab completion for the shell. See [Shell completion](#shell-completion). |
 | `sbl remove NAME` or `sbl rm NAME` | Delete the saved sandbox unless it is locked. `-f` (`--force`) first [stops the launch](#stop-a-sandbox). |
 
 Both `diff` and `merge` accept `-f PATH` as shorthand for `--filter PATH`. Update any scripts that used `-f` for `--force` to use `-F` instead.
 
-Only `launch` can be omitted. Use subcommands for management operations, for example `sbl list` or `sbl merge demo -y`.
+Only `launch` can be omitted. Use subcommands for management operations, for example `sbl list` or `sbl merge demo -f /`.
 
 Every launch runs as a transient systemd user service, `sbl-NAME.service`. As root, it is a system service: root has no user manager under `sudo`. Sable handles profile selection, any [directory picker](#pick-directories-on-first-launch) and validation locally before starting the service. In the foreground, `sbl` waits and returns the program's exit status. It uses a pseudo-terminal if stdin, stdout and stderr are all terminals; otherwise it passes the streams through for pipes and redirection. Closing the terminal requests a stop.
 
@@ -525,7 +525,7 @@ With the default store, `sbl demo` sets `SANDBOX=/workspaces/demo` and `SANDBOX_
 
 ## Browse and merge changes
 
-With interactive stdin and stdout, `sbl diff NAME` and `sbl merge NAME` open the same browser. It shows the changed paths under the filter (default `/`) as a tree with three levels open below `/`. Each change shows its letter on the right; implicit parent directories have none. The details under the tree show the change's host path and where it appears in the sandbox, with the overlay that maps it. `sbl diff` takes no lock to browse, so it works on a running sandbox, and opens the sandbox only for each merge. `sbl merge` holds the sandbox lock until you quit. Without changes, `sbl merge` prints `nothing to merge` instead.
+With interactive stdin and stdout, `sbl diff NAME` opens the change browser. It shows the changed paths under the filter (default `/`) as a tree with three levels open below `/`. Each change shows its letter on the right; implicit parent directories have none. The details under the tree show the change's host path and where it appears in the sandbox, with the overlay that maps it. `sbl diff` takes no lock to browse, so it works on a running sandbox, and opens the sandbox only for each merge.
 
 Move with `↑`/`↓`, `j`/`k`, `PgUp`/`PgDn`, `g`/`G`. `←`/`→` (or `h`/`l`) fold, open and move between levels, and `Enter` or `Space` toggles a directory. Press `q` or `Ctrl-C` to quit. `Esc` clears an active filter, then quits.
 
@@ -535,8 +535,8 @@ Move with `↑`/`↓`, `j`/`k`, `PgUp`/`PgDn`, `g`/`G`. `←`/`→` (or `h`/`l`)
 - `v`, or `Enter` on a file, shows the content of every change under the cursor as one unified diff, host side first. It goes through [delta](https://github.com/dandavison/delta) with your delta settings when `delta` is on `PATH`, otherwise through `$PAGER` (default `less -R`). Directories, links and special files get a one-line description. Quitting the pager returns to the tree.
 - `r` scans the sandbox again.
 - `m` merges the subtree under the cursor, like `-f PATH`, and `M` merges everything under the command's filter. A directory above the filter merges only the filter. In sandbox paths, `m` needs one host directory that holds all the changes under the cursor; otherwise press `p`. Each merge first shows how many changes it applies, the host path it writes, where the sandbox shows that path (or `not under one overlay`), and the force and lock settings: press `y` to merge or any other key to cancel. When force is off and host paths changed since the baseline, it lists them instead: press `F` to merge anyway.
-- `F` toggles force, like `-F`: merges overwrite host paths changed since the baseline. It starts on in `sbl diff` and follows `-F` in `sbl merge`. The title shows `force` while it is on.
-- In `sbl diff`, `L` toggles the lock bypass, like `sbl merge --unsafe-ignore-lock`. It starts on, so a merge copies from a running sandbox, with the risks described in [Merge behavior](#merge-behavior); the title shows `no lock`. Off, a merge fails with `sandbox NAME is busy` while another process holds the lock. Either way, `sbl diff` takes a free lock only for the scan and the copy of each merge. Merged changes show `✓`: the saved overlay keeps them, so a later scan still lists them. On quit, `sbl merge` prints how many paths it merged.
+- `F` toggles force, like `sbl merge -F`: merges overwrite host paths changed since the baseline. It starts on; the title shows `force` while it is on.
+- `L` toggles the lock bypass, which `sbl merge` always uses. It starts on, so a merge copies from a running sandbox, with the risks described in [Merge behavior](#merge-behavior); the title shows `no lock`. Off, a merge fails with `sandbox NAME is busy` while another process holds the lock. Either way, the browser takes a free lock only for the scan and the copy of each merge. Merged changes show `✓`: the saved overlay keeps them, so a later scan still lists them. On quit, `sbl merge` prints how many paths it merged.
 
 Each merge from the browser follows the same rules as `sbl merge -f PATH`, described below.
 
@@ -548,7 +548,7 @@ The lower filesystem stays live. A diff shows upper-layer entries relative to th
 
 Merges are **non-atomic**. Replacements are removed before copying, and ordinary deletions run after a successful copy. A failure can leave partial changes. The copy uses a NUL-delimited rsync file list and skips extended attributes and ACLs. The saved overlay remains available after merging. Review `diff` before merging again.
 
-A merge normally takes the sandbox lock, so it fails while the sandbox is running, merging, or being removed. `--unsafe-ignore-lock` warns and merges anyway. Only an existing lock holder is bypassed: a free lock is still taken. **This is unsafe.** The lock holder can change `upper/` while the merge runs. A file still being written can reach the host half-written, changes made after the scan are skipped, and a concurrent `sbl rm` can delete files while rsync reads them. After a full merge, the conflict timestamp also covers sandbox writes that were not merged. Prefer stopping the sandbox first, and use the flag only when its writes under the merged paths have finished.
+`sbl merge` takes the sandbox lock when it is free. When the sandbox is running, merging, or being removed, it warns and merges anyway, as the browser does unless `L` turns the bypass off. **This is unsafe.** The lock holder can change `upper/` while the merge runs. A file still being written can reach the host half-written, changes made after the scan are skipped, and a concurrent `sbl rm` can delete files while rsync reads them. After a full merge, the conflict timestamp also covers sandbox writes that were not merged. Prefer stopping the sandbox first, or merge a running one only when its writes under the merged paths have finished.
 
 ## Development
 

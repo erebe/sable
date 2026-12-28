@@ -4,86 +4,39 @@ use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{Access, access};
 use std::{
     fs,
-    io::{self, IsTerminal, Write},
+    io::Write,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::SystemTime,
 };
 
-use super::changes_view::{self, Source};
 use crate::{
     changes::{self, Change, Op, metadata},
-    cli::ChangeSelection,
     store::{Lock, Sandbox, Store},
 };
 
-pub(super) fn run(
-    store: &Store,
-    selection: ChangeSelection,
-    force: bool,
-    yes: bool,
-    lock: Lock,
-) -> Result<()> {
-    let sandbox = store.open_existing(&selection.name, lock)?;
+/// Apply the changes under `filter` without asking. Reviewing and picking what
+/// to merge happen in the `sbl diff` browser. A busy lock is bypassed with a
+/// warning, so a running sandbox can be merged.
+pub(super) fn run(store: &Store, name: &str, filter: &Path, force: bool) -> Result<()> {
+    let sandbox = store.open_existing(name, Lock::IgnoreBusy)?;
     if sandbox.bypassed_lock() {
-        eprintln!(
-            "Warning: sandbox {} is busy, continuing without its lock",
-            selection.name
-        );
+        eprintln!("Warning: sandbox {name} is busy, continuing without its lock");
     }
     let mut merger = Merger::new(store, sandbox)?;
-    let pending = merger.pending(&selection.filter, force)?;
+    let pending = merger.pending(filter, force)?;
     if pending.changes.is_empty() {
         println!("nothing to merge");
         return Ok(());
     }
-    if !yes && io::stdin().is_terminal() && io::stdout().is_terminal() {
-        return browse(store, &selection, &mut merger, force);
-    }
     pending.refuse_conflicts()?;
-    if !yes {
-        ensure!(
-            io::stdin().is_terminal(),
-            "not a terminal, pass -y to merge without asking"
-        );
-        changes::print(&pending.changes);
-        eprint!(
-            "Apply these {} change(s) to the real disk? [y/N] ",
-            pending.changes.len()
-        );
-        let mut line = String::new();
-        io::stdin().read_line(&mut line)?;
-        ensure!(
-            line.trim().eq_ignore_ascii_case("y"),
-            "aborted, nothing merged"
-        );
-        merger.recheck(&pending, force)?;
-    }
     merger.commit(&pending)?;
     println!(
         "merged {} change(s). Saved overlay retained at {}",
         pending.changes.len(),
         merger.sandbox.path().display()
     );
-    Ok(())
-}
-
-/// Merge from the change browser, then report what it merged.
-fn browse(
-    store: &Store,
-    selection: &ChangeSelection,
-    merger: &mut Merger,
-    force: bool,
-) -> Result<()> {
-    let source = Source::Merge { merger, force };
-    let merged = changes_view::browse(store, &selection.name, &selection.filter, source)?;
-    if merged > 0 {
-        println!(
-            "merged {merged} change(s). Saved overlay retained at {}",
-            merger.sandbox.path().display()
-        );
-    }
     Ok(())
 }
 
@@ -129,11 +82,6 @@ impl Merger {
             store_root: store.root().to_owned(),
             sandbox,
         })
-    }
-
-    /// The sandbox's upper layer, where its changes are saved.
-    pub(super) fn upper(&self) -> PathBuf {
-        self.sandbox.upper()
     }
 
     /// Scan the changes under `filter` and check that they can be applied. Forcing

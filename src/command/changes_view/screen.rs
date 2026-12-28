@@ -25,25 +25,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// What the browser may do with the changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Mode {
-    /// `sbl diff`: reads without the sandbox lock, and opens the sandbox only
-    /// while it merges.
-    Diff,
-    /// `sbl merge`: holds the lock and merges on request.
-    Merge,
-}
-
-impl Mode {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Diff => "Diff",
-            Self::Merge => "Merge",
-        }
-    }
-}
-
 /// A question or list shown over the tree.
 pub(super) enum Dialog {
     /// Merge these changes after `y`.
@@ -73,7 +54,6 @@ pub(super) enum Step {
 }
 
 pub(super) struct Screen {
-    pub mode: Mode,
     pub name: String,
     /// The path given with `--filter`. Every scan and merge stays below it.
     pub scope: PathBuf,
@@ -92,21 +72,18 @@ pub(super) struct Screen {
     pub status: Option<Status>,
     /// Merge over host paths changed since the baseline, like `-F`.
     pub force: bool,
-    /// How a merge from `sbl diff` treats a busy lock. `sbl merge` already
-    /// opened the sandbox, so it ignores this.
+    /// How a merge treats a busy lock.
     pub lock: Lock,
 }
 
 impl Screen {
     pub(super) fn new(
-        mode: Mode,
         name: &str,
         scope: &Path,
         entries: Vec<Entry>,
         mapping: Result<Mapping, String>,
     ) -> Self {
         Self {
-            mode,
             name: name.to_owned(),
             scope: scope.to_owned(),
             entries,
@@ -367,13 +344,12 @@ impl Screen {
     }
 
     fn toggle_lock(&mut self) {
-        let message = match (self.mode, self.lock) {
-            (Mode::Merge, _) => "sbl merge opened the sandbox, so its lock is already set",
-            (Mode::Diff, Lock::IgnoreBusy) => {
+        let message = match self.lock {
+            Lock::IgnoreBusy => {
                 self.lock = Lock::Required;
                 "Lock required · merges fail while the sandbox runs"
             }
-            (Mode::Diff, Lock::Required) => {
+            Lock::Required => {
                 self.lock = Lock::IgnoreBusy;
                 "Lock ignored · merges copy from a running sandbox"
             }
@@ -530,7 +506,7 @@ pub(super) mod tests {
     }
 
     /// Changes under an overlay of `/src/app` mounted at `/work/app`, and one outside.
-    pub(in crate::command::changes_view) fn screen(mode: Mode) -> Screen {
+    pub(in crate::command::changes_view) fn screen() -> Screen {
         let mapping = Mapping::from_pairs(&[("/src/app", "/work/app")]);
         let changes = vec![
             change(Op::Add, "/src/app/a/b/c/new.rs"),
@@ -539,7 +515,7 @@ pub(super) mod tests {
             change(Op::Modify, "/var/log/x"),
         ];
         let entries = entries(changes, &mapping);
-        Screen::new(mode, "demo", Path::new("/"), entries, Ok(mapping))
+        Screen::new("demo", Path::new("/"), entries, Ok(mapping))
     }
 
     fn current(screen: &Screen) -> PathBuf {
@@ -548,7 +524,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_filter_keeps_matches_with_their_parents_and_starts_on_the_first() {
-        let mut screen = screen(Mode::Diff);
+        let mut screen = screen();
         screen.key(Char('/'), 1);
         for c in "old".chars() {
             screen.key(Char(c), 1);
@@ -566,7 +542,7 @@ pub(super) mod tests {
 
     #[test]
     fn switching_paths_stays_on_the_change_and_hides_unmounted_ones() {
-        let mut screen = screen(Mode::Diff);
+        let mut screen = screen();
         screen.key(Char('/'), 1);
         screen.paste("readme");
         screen.key(Enter, 1);
@@ -580,7 +556,7 @@ pub(super) mod tests {
 
     #[test]
     fn viewing_a_directory_lists_its_changes_in_tree_order() {
-        let mut screen = screen(Mode::Diff);
+        let mut screen = screen();
         screen.key(Down, 1);
         screen.key(Down, 1);
         assert_eq!(current(&screen), Path::new("/src/app"));
@@ -601,18 +577,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn diff_mode_merges_within_the_filter() {
-        let mut screen = screen(Mode::Diff);
-        screen.scope = "/src".into();
-        let Step::Merge(path) = screen.key(Char('M'), 1) else {
-            panic!("expected a merge");
-        };
-        assert_eq!(path, Path::new("/src"));
-    }
-
-    #[test]
     fn f_and_l_toggle_force_and_the_lock() {
-        let mut screen = screen(Mode::Diff);
+        let mut screen = screen();
         assert!(screen.force && screen.lock == Lock::IgnoreBusy);
         screen.key(Char('F'), 1);
         screen.key(Char('L'), 1);
@@ -634,16 +600,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn merge_mode_keeps_the_lock_it_was_opened_with() {
-        let mut screen = screen(Mode::Merge);
-        screen.key(Char('L'), 1);
-        assert!(screen.lock == Lock::IgnoreBusy);
-        assert!(matches!(&screen.status, Some(Status::Info(text)) if text.contains("sbl merge")));
-    }
-
-    #[test]
     fn merging_from_the_root_stays_within_the_filter() {
-        let mut screen = screen(Mode::Merge);
+        let mut screen = screen();
         screen.scope = "/src".into();
         let Step::Merge(path) = screen.key(Char('m'), 1) else {
             panic!("expected a merge");
@@ -659,7 +617,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_sandbox_directory_merges_only_through_a_single_host_directory() {
-        let mut screen = screen(Mode::Merge);
+        let mut screen = screen();
         screen.key(Char('p'), 1);
         assert!(matches!(screen.key(Char('m'), 1), Step::Stay));
         screen.key(Down, 1);
@@ -678,7 +636,7 @@ pub(super) mod tests {
             changes: vec![change(Op::Modify, "/src/app/x")],
             conflicts,
         };
-        let mut screen = screen(Mode::Merge);
+        let mut screen = screen();
         screen.ask(pending(Vec::new()));
         assert!(matches!(screen.key(Char('n'), 1), Step::Stay));
         assert!(screen.dialog.is_none());
@@ -706,7 +664,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_overlay_list_jumps_to_the_source_or_destination() {
-        let mut screen = screen(Mode::Diff);
+        let mut screen = screen();
         screen.key(Char('o'), 1);
         assert!(matches!(screen.dialog, Some(Dialog::Overlays(0))));
         screen.key(Enter, 1);
