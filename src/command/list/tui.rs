@@ -1,13 +1,11 @@
 //! Draw the sandbox table and run the selected actions until the user quits.
 
 use super::{
-    Entry, State,
-    action::{self, Status},
-    load,
+    Entry, State, action, load,
     screen::{Confirm, Screen, Step},
 };
 use crate::{
-    command::tui::{self, Input},
+    command::tui::{self, Input, Status},
     store::Store,
 };
 use anyhow::{Context, Result};
@@ -16,9 +14,7 @@ use ratatui::{
     layout::{Constraint, Layout},
     style::{Color, Style, Stylize},
     text::{Line, Span},
-    widgets::{
-        Block, BorderType, Clear as ClearWidget, Padding, Paragraph, Row, Table, TableState, Wrap,
-    },
+    widgets::{Block, BorderType, Padding, Paragraph, Row, Table, TableState},
 };
 use std::path::Path;
 
@@ -62,7 +58,7 @@ fn run(terminal: &mut DefaultTerminal, store: &Store, mut screen: Screen) -> Res
 fn refresh(store: &Store, screen: &mut Screen) {
     match load(store) {
         Ok(sandboxes) => screen.reload(sandboxes),
-        Err(error) => screen.status = Some(Status::Error(format!("{error:#}"))),
+        Err(error) => screen.status = Some(Status::error(&error)),
     }
 }
 
@@ -87,7 +83,7 @@ fn draw(frame: &mut Frame, root: &Path, screen: &Screen, table: &mut TableState)
         .title(title);
     frame.render_widget(Line::from(KEYS).cyan(), help);
     if let Some(message) = &screen.status {
-        frame.render_widget(status_line(message), status);
+        frame.render_widget(message.line(), status);
     }
     if screen.sandboxes.is_empty() {
         frame.render_widget(
@@ -164,26 +160,13 @@ fn state_cell(state: State) -> Line<'static> {
     Line::from(vec![Span::raw(symbol), Span::raw(state.label())]).style(style)
 }
 
-fn status_line(status: &Status) -> Line<'_> {
-    match status {
-        Status::Info(message) => Line::from(format!(" {message}")).yellow(),
-        Status::Error(message) => Line::from(format!(" {message}")).red(),
-    }
-}
-
 fn confirm(frame: &mut Frame, pending: &Confirm) {
-    let area = frame
-        .area()
-        .centered(Constraint::Max(64), Constraint::Max(5));
-    let block = Block::bordered()
-        .title(" Confirm ".red().bold())
-        .title_bottom(" y yes · any other key cancels ");
-    frame.render_widget(ClearWidget, area);
-    frame.render_widget(
-        Paragraph::new(pending.question.as_str())
-            .block(block)
-            .wrap(Wrap { trim: false }),
-        area,
+    tui::dialog(
+        frame,
+        " Confirm ".red().bold(),
+        pending.question.as_str(),
+        " y yes · any other key cancels ",
+        [64, 5],
     );
 }
 

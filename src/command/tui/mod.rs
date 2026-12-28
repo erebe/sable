@@ -4,7 +4,7 @@ pub(in crate::command) mod tree;
 
 use anyhow::{Context, Result};
 use ratatui::{
-    DefaultTerminal, Terminal,
+    DefaultTerminal, Frame, Terminal,
     backend::CrosstermBackend,
     crossterm::{
         event::{
@@ -14,8 +14,10 @@ use ratatui::{
         execute,
         terminal::{Clear, ClearType, EnterAlternateScreen, enable_raw_mode},
     },
+    layout::Constraint,
     style::Stylize,
-    text::Span,
+    text::{Line, Span, Text},
+    widgets::{Block, Clear as ClearWidget, Paragraph, Wrap},
 };
 use std::io;
 use tree::{Node, PathTree};
@@ -120,6 +122,47 @@ pub(in crate::command) fn guides<T>(
         "  "
     };
     [guides.concat().dark_gray(), arrow.cyan().bold()]
+}
+
+/// A message for the status line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::command) enum Status {
+    Info(String),
+    Error(String),
+}
+
+impl Status {
+    /// Report a failed operation with its whole context chain.
+    pub(in crate::command) fn error(error: &anyhow::Error) -> Self {
+        Self::Error(format!("{error:#}"))
+    }
+
+    /// The status line under a browser's table.
+    pub(in crate::command) fn line(&self) -> Line<'_> {
+        match self {
+            Self::Info(message) => Line::from(format!(" {message}")).yellow(),
+            Self::Error(message) => Line::from(format!(" {message}")).red(),
+        }
+    }
+}
+
+/// A centered box over the browser, cleared behind, with its keys on the bottom border.
+pub(in crate::command) fn dialog<'a>(
+    frame: &mut Frame,
+    title: Span<'a>,
+    body: impl Into<Text<'a>>,
+    keys: &'a str,
+    [width, height]: [u16; 2],
+) {
+    let area = frame
+        .area()
+        .centered(Constraint::Max(width), Constraint::Max(height));
+    let block = Block::bordered().title(title).title_bottom(keys);
+    frame.render_widget(ClearWidget, area);
+    frame.render_widget(
+        Paragraph::new(body).block(block).wrap(Wrap { trim: false }),
+        area,
+    );
 }
 
 /// Draw on an in-memory terminal and return the screen as text, one line per row.

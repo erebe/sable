@@ -6,7 +6,7 @@
 
 use super::State;
 use crate::{
-    command::{launch, stop},
+    command::{launch, stop, tui::Status},
     store::Store,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -27,13 +27,6 @@ pub(super) enum Action {
     Restart,
     /// Delete the sandbox and its saved changes like 'sbl rm -f NAME', stopping it first.
     Delete,
-}
-
-/// A message for the status line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Status {
-    Info(String),
-    Error(String),
 }
 
 impl Action {
@@ -97,7 +90,7 @@ impl Action {
                 };
                 Status::Info(format!("{verb} {name}"))
             }
-            Err(error) => Status::Error(format!("{error:#}")),
+            Err(error) => Status::error(&error),
         }
     }
 }
@@ -128,9 +121,7 @@ pub(super) fn layout(store: &Store, name: &str) -> Option<Status> {
             .with_context(|| format!("running sbl for {name}"))?;
         outcome(&output)
     });
-    result
-        .err()
-        .map(|error| Status::Error(format!("{error:#}")))
+    result.err().map(|error| Status::error(&error))
 }
 
 /// Run an `sbl` subcommand on the sandbox, in the same store.

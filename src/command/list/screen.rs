@@ -1,9 +1,7 @@
 //! Selection, confirmation and key handling for the table, independent of the terminal.
 
-use super::{
-    Entry,
-    action::{Action, Status},
-};
+use super::{Entry, action::Action};
+use crate::command::tui::Status;
 use ratatui::crossterm::event::KeyCode;
 
 /// What the terminal loop does after a key.
