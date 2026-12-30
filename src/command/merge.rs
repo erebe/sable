@@ -182,9 +182,14 @@ fn remove(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn apply(changes: &[Change], upper: &Path) -> Result<()> {
-    // Start rsync before touching replacements. A NUL-separated manifest
-    // preserves arbitrary Unix paths and excludes whiteouts and overlay xattrs.
+/// Start rsync before touching replacements. A NUL-separated manifest preserves
+/// arbitrary Unix paths and excludes whiteouts and overlay xattrs.
+fn transfer<'a>(
+    source: &Path,
+    destination: &Path,
+    paths: impl Iterator<Item = &'a Path>,
+    prepare: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let mut child = Command::new("rsync")
         .args([
             "-aH",
@@ -194,18 +199,16 @@ fn apply(changes: &[Change], upper: &Path) -> Result<()> {
             "--files-from=-",
             "--",
         ])
-        .arg(upper.join(""))
-        .arg("/")
+        .arg(source.join(""))
+        .arg(destination.join(""))
         .stdin(Stdio::piped())
         .spawn()
         .context("starting rsync")?;
-    let mut send = || -> Result<()> {
+    let send = || -> Result<()> {
         let mut input = child.stdin.take().context("missing rsync stdin")?;
-        for change in changes.iter().filter(|c| c.op == Op::Replace) {
-            remove(&change.path)?;
-        }
-        for change in changes.iter().filter(|c| c.op != Op::Delete) {
-            input.write_all(change.path.strip_prefix("/")?.as_os_str().as_bytes())?;
+        prepare()?;
+        for path in paths {
+            input.write_all(path.as_os_str().as_bytes())?;
             input.write_all(&[0])?;
         }
         Ok(())
@@ -214,6 +217,21 @@ fn apply(changes: &[Change], upper: &Path) -> Result<()> {
     let status = child.wait()?;
     sent?;
     ensure!(status.success(), "rsync exited with {status}");
+    Ok(())
+}
+
+fn apply(changes: &[Change], upper: &Path) -> Result<()> {
+    let files = changes.iter().filter(|c| c.op != Op::Delete).map(|c| {
+        c.path
+            .strip_prefix("/")
+            .expect("scanned paths are absolute")
+    });
+    transfer(upper, Path::new("/"), files, || {
+        for change in changes.iter().filter(|c| c.op == Op::Replace) {
+            remove(&change.path)?;
+        }
+        Ok(())
+    })?;
     for change in changes.iter().filter(|c| c.op == Op::Delete) {
         remove(&change.path)?;
     }
