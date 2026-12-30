@@ -146,7 +146,7 @@ Tab then completes:
 - subcommands and their options, and existing sandbox names wherever a `NAME` goes, including the short form `sbl NAME`. Names come from `sbl list --plain` at each Tab, using the store given by `--sandbox-root` on the command line or `SANDBOX_ROOT`.
 - profile names from `$XDG_CONFIG_HOME/sable/profile.d` after `-p`, along with file paths.
 - the program after the sandbox name, then its arguments using that program's own completion (in bash, this needs bash-completion).
-- directories after `--sandbox-root` and `-f`/`--filter`.
+- directories after `--sandbox-root` and `-f`/`--filter`, and user names after `-u`/`--user`.
 
 A sandbox named `completion` must now be opened with `sbl launch completion`, as with any name that matches a subcommand.
 

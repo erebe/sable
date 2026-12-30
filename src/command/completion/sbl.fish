@@ -62,7 +62,7 @@ end
 
 function __sbl_takes_value --argument-names cmd option
     switch $option
-        case --sandbox-root
+        case --sandbox-root -u --user
             return 0
         case -p --profile
             contains -- $cmd - launch profile-check
@@ -126,6 +126,7 @@ complete -c sbl -f
 
 # Options of every subcommand
 complete -c sbl -n 'not __sbl_in_program' -l sandbox-root -x -a '(__fish_complete_directories)' -d 'Private directory for named sandboxes'
+complete -c sbl -n 'not __sbl_in_program' -s u -l user -x -a '(__fish_complete_users)' -d 'As root, use the home and profiles of this user'
 complete -c sbl -n 'not __sbl_in_program' -s h -l help -d 'Print help'
 complete -c sbl -n '__sbl_at 0 -' -s V -l version -d 'Print version'
 

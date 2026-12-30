@@ -27,7 +27,7 @@ _sbl_add() {
 # Whether option $2 of subcommand $1 takes a value. An empty $1 is the implicit launch.
 _sbl_takes_value() {
     case $2 in
-        --sandbox-root) return 0 ;;
+        --sandbox-root | -u | --user) return 0 ;;
         -p | --profile) [[ -z $1 || $1 == launch || $1 == profile-check ]] ;;
         -f | --filter) [[ $1 == diff || $1 == merge ]] ;;
         -n | --lines) [[ $1 == logs ]] ;;
@@ -109,6 +109,9 @@ _sbl() {
                 compopt -o filenames
                 mapfile -t COMPREPLY < <(compgen -d -- "$cur")
                 ;;
+            -u | --user)
+                mapfile -t COMPREPLY < <(compgen -u -- "$cur")
+                ;;
             -p | --profile)
                 # A profile can also be a YAML file path.
                 compopt -o filenames
@@ -119,7 +122,7 @@ _sbl() {
     fi
 
     if [[ -z $literal && $cur == -* ]]; then
-        local opts='--sandbox-root -h --help'
+        local opts='--sandbox-root -u --user -h --help'
         case $cmd in
             '') opts+=' -p --profile -d --detach -V --version' ;;
             launch) opts+=' -p --profile -d --detach' ;;
