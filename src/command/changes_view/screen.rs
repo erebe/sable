@@ -5,13 +5,17 @@
 //! active path filter.
 
 use super::{
+    destination::Picker,
     mapping::Mapping,
     model::{Entry, PathMode, Query},
 };
 use crate::{
-    changes::Change,
+    changes::{Change, Op},
     command::{
-        merge::Pending,
+        merge::{
+            Pending,
+            copy::{CopyFile, CopyPreview, CopyTo},
+        },
         tui::{
             Status,
             tree::{PathTree, Position},
@@ -27,6 +31,11 @@ use std::{
 
 /// A question or list shown over the tree.
 pub(super) enum Dialog {
+    Destination(Picker),
+    Copy {
+        preview: CopyPreview,
+        first: usize,
+    },
     /// Merge these changes after `y`.
     Confirm(Pending),
     /// These changes overwrite host paths changed since the baseline; `F` merges anyway.
@@ -46,6 +55,8 @@ pub(super) enum Step {
     View(Vec<Change>),
     /// Scan and check the changes under this host path, then ask.
     Merge(PathBuf),
+    PreviewCopy(CopyTo),
+    Copy(CopyPreview),
     /// Apply confirmed changes, overriding conflicts when forced.
     Commit {
         pending: Pending,
@@ -201,7 +212,7 @@ impl Screen {
                 return self.view();
             }
             Char('m') => return self.merge_here(),
-            Char('M') => return self.merge(self.scope.clone()),
+            Char('M') => self.merge_to(),
             Char('F') => self.toggle_force(),
             Char('L') => self.toggle_lock(),
             code => self.with_tree(|tree| tree.navigate(code, page)),
@@ -209,9 +220,11 @@ impl Screen {
         Step::Stay
     }
 
-    /// Accept a pasted path fragment only while editing the filter.
+    /// Pasted text must never trigger a shortcut or confirm a write.
     pub(super) fn paste(&mut self, text: &str) {
-        if self.prompt && !text.chars().any(char::is_control) {
+        if let Some(Dialog::Destination(picker)) = &mut self.dialog {
+            picker.paste(text);
+        } else if self.prompt && !text.chars().any(char::is_control) {
             text.chars().for_each(|c| self.query.push(c));
             self.select_first_match();
         }
@@ -247,6 +260,27 @@ impl Screen {
     fn dialog_key(&mut self, dialog: Dialog, key: KeyCode) -> Step {
         use KeyCode::*;
         match (dialog, key) {
+            (Dialog::Destination(mut picker), key) if key != Esc => {
+                if let Some(request) = picker.key(key) {
+                    return Step::PreviewCopy(request);
+                }
+                self.dialog = Some(Dialog::Destination(picker));
+                Step::Stay
+            }
+            (Dialog::Copy { preview, mut first }, key) => {
+                let overwrite = !self.force && !preview.overwrites.is_empty();
+                match key {
+                    Char('y' | 'Y') if !overwrite => return Step::Copy(preview),
+                    Char('F') if overwrite => return Step::Copy(preview),
+                    Up | Char('k') => first = first.saturating_sub(1),
+                    Down | Char('j') => {
+                        first = (first + 1).min(preview.request.files.len().saturating_sub(1))
+                    }
+                    _ => return Step::Stay,
+                }
+                self.dialog = Some(Dialog::Copy { preview, first });
+                Step::Stay
+            }
             (Dialog::Confirm(pending), Char('y' | 'Y')) => Step::Commit {
                 pending,
                 force: false,
@@ -404,6 +438,55 @@ impl Screen {
             return Step::Stay;
         }
         Step::View(changes)
+    }
+
+    /// Capture the displayed subtree, including folded descendants. Only files and
+    /// links have content to copy; a whiteout must not delete an unrelated target.
+    fn merge_to(&mut self) {
+        let tree = self.tree();
+        let (Some(node), Some(index)) = (tree.current(), tree.current_index()) else {
+            return;
+        };
+        // A parent above -f selects the filter itself, just as for lowercase m.
+        let (path, item) = if self.paths == PathMode::Host && self.scope.starts_with(node.path) {
+            (
+                self.scope.as_path(),
+                self.entries.iter().find(|e| e.host() == self.scope),
+            )
+        } else {
+            (node.path, node.item)
+        };
+        let file = item.is_some_and(|entry| !entry.change.directory);
+        let directory = |path: &Path| {
+            if file {
+                path.parent().unwrap_or(path).to_owned()
+            } else {
+                path.to_owned()
+            }
+        };
+        let base = directory(path);
+        let default = self
+            .locate(path, item)
+            .sandbox
+            .map(|path| directory(&path))
+            .unwrap_or_else(|| base.clone());
+        let files: Vec<_> = tree
+            .subtree_items(index)
+            .filter(|entry| !entry.change.directory && entry.change.op != Op::Delete)
+            .filter_map(|entry| {
+                Some(CopyFile {
+                    source: entry.change.clone(),
+                    relative: entry.path(self.paths)?.strip_prefix(&base).ok()?.to_owned(),
+                })
+            })
+            .collect();
+        if files.is_empty() {
+            self.status = Some(Status::Info(
+                "No files to copy · Merge to skips deletions".into(),
+            ));
+        } else {
+            self.dialog = Some(Dialog::Destination(Picker::new(&default, files)));
+        }
     }
 
     /// Merge the subtree under the cursor. A host path selects it exactly; a sandbox
@@ -597,6 +680,56 @@ pub(super) mod tests {
             Step::Commit { force: true, .. }
         ));
         assert!(screen.force);
+    }
+
+    #[test]
+    fn merge_to_keeps_the_filename_and_accepts_only_an_absolute_directory() {
+        let mut screen = screen();
+        screen.key(Char('p'), 1);
+        screen.key(Char('/'), 1);
+        screen.paste("new.rs");
+        screen.key(Enter, 1);
+        screen.key(Char('M'), 1);
+        let Step::PreviewCopy(request) = screen.key(Enter, 1) else {
+            panic!("expected preview")
+        };
+        assert_eq!(request.directory, Path::new("/work/app/a/b/c"));
+        assert_eq!(request.files.len(), 1);
+        assert_eq!(request.files[0].relative, Path::new("new.rs"));
+        screen.key(Char('M'), 1);
+        screen.key(Home, 1);
+        screen.paste("../bad");
+        assert!(matches!(screen.key(Enter, 1), Step::Stay));
+        screen.paste("/tmp/review");
+        screen.paste("y\n");
+        let Step::PreviewCopy(request) = screen.key(Enter, 1) else {
+            panic!("expected preview")
+        };
+        assert_eq!(request.directory, Path::new("/tmp/review"));
+        screen.force = false;
+        screen.dialog = Some(Dialog::Copy {
+            preview: CopyPreview {
+                request,
+                overwrites: ["new.rs".into()].into(),
+            },
+            first: 0,
+        });
+        assert!(matches!(screen.key(Char('F'), 1), Step::Copy(_)));
+    }
+
+    #[test]
+    fn merge_to_from_above_the_filter_uses_the_mapped_filter_directory() {
+        let mut screen = screen();
+        screen.scope = "/src/app".into();
+        screen
+            .entries
+            .retain(|entry| entry.host().starts_with(&screen.scope));
+        screen.key(Char('M'), 1);
+        let Step::PreviewCopy(request) = screen.key(Enter, 1) else {
+            panic!("expected preview")
+        };
+        assert_eq!(request.directory, Path::new("/work/app"));
+        assert_eq!(request.files[0].relative, Path::new("a/b/c/new.rs"));
     }
 
     #[test]

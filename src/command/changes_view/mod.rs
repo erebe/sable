@@ -1,8 +1,9 @@
 //! Browse the changes of a sandbox as a tree, and merge them from the browser.
 //!
-//! `sbl diff` opens it. It reads without the sandbox lock, and opens the
+//! `sbl diff` and interactive `sbl merge` read without the sandbox lock and open the
 //! sandbox only for each merge.
 
+mod destination;
 mod mapping;
 mod model;
 mod pager;

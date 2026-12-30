@@ -1,5 +1,7 @@
 //! Check conflicts and apply only the entries selected by the overlay scan.
 
+pub(super) mod copy;
+
 use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{Access, access};
 use std::{

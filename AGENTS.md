@@ -37,8 +37,8 @@ cargo test
 - `src/command/tui/`: terminal plumbing shared by the browsers (session, suspend, input, tree guides). `tui/tree.rs`: `PathTree`, a path tree with fold state and navigation.
 - `src/utils/`: mounts discovery, Bubblewrap argument builder and session discovery. `account.rs` looks up the `--user` account and switches the environment to it.
 - `src/store.rs`: the sandbox store. The only module that knows the sandbox directory layout (`upper/`, `work/`, `.lock`, `.created`, `config.yaml`), shared with the Bash version.
-- `src/changes.rs`, `src/command/{diff,merge}.rs`: change handling. `merge.rs` owns `Merger` (scan, check, recheck, commit), shared by `-y`, the prompt and the browser.
-- `src/command/changes_view/`: the change browser of `diff` and `merge`. `mapping.rs` maps host paths to sandbox paths through the saved overlays, `model.rs` holds the entries and the path filter, `screen.rs` the state and keys, `tui.rs` the drawing and loop, `pager.rs` the diffs through delta or `$PAGER`.
+- `src/changes.rs`, `src/command/{diff,merge}.rs`: change handling. `merge.rs` owns `Merger` (scan, check, recheck, commit), shared by `merge -f` and the browser. `merge/copy.rs` checks and transfers the browser's selection to another directory.
+- `src/command/changes_view/`: the change browser of `diff` and `merge`. `mapping.rs` maps host paths to sandbox paths through the saved overlays, `model.rs` holds the entries and the path filter, `screen.rs` the state and keys, `destination.rs` the Merge to picker and preview, `tui.rs` the drawing and loop, `pager.rs` the diffs through delta or `$PAGER`.
 - `tests/commands.rs`: integration tests driving the real binary.
 - `README.md` and `docs/launch.md`: user and design docs.
 

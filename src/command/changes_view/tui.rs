@@ -1,7 +1,7 @@
 //! Draw the change tree and run the browser's steps until the user quits.
 
 use super::{
-    load,
+    destination, load,
     model::{Entry, PathMode},
     pager,
     screen::{Dialog, Locations, Screen, Step},
@@ -67,6 +67,27 @@ pub(super) fn run(
                 if let Err(error) = tui::suspend(terminal, || pager::show(upper, &changes))? {
                     screen.status = Some(Status::error(&error));
                 }
+            }
+            Step::PreviewCopy(request) => {
+                match with_merger(store, &screen.name, screen.lock, |merger| {
+                    merger.preview_copy(&screen.scope, request)
+                }) {
+                    Ok(preview) => screen.dialog = Some(Dialog::Copy { preview, first: 0 }),
+                    Err(error) => screen.status = Some(Status::error(&error)),
+                }
+            }
+            Step::Copy(preview) => {
+                let result = with_merger(store, &screen.name, screen.lock, |merger| {
+                    merger.copy_to(&screen.scope, &preview)
+                });
+                screen.status = Some(match result {
+                    Ok(()) => Status::Info(format!(
+                        "Copied {} file(s) to {}",
+                        preview.request.files.len(),
+                        one_line(&preview.request.directory)
+                    )),
+                    Err(error) => Status::error(&error),
+                });
             }
             Step::Merge(filter) => {
                 let force = screen.force;
@@ -160,6 +181,10 @@ pub(super) fn draw(frame: &mut Frame, screen: &Screen, table: &mut TableState) -
         frame.render_stateful_widget(widget, body, table);
     }
     match &screen.dialog {
+        Some(Dialog::Destination(picker)) => picker.draw(frame),
+        Some(Dialog::Copy { preview, first }) => {
+            destination::preview(frame, preview, *first, screen.force)
+        }
         Some(Dialog::Confirm(pending)) => confirm(frame, screen, pending),
         Some(Dialog::Conflicts(pending)) => conflicts(frame, screen, pending),
         Some(Dialog::Overlays(selected)) => overlays(frame, screen, *selected),
@@ -234,8 +259,8 @@ fn keys(screen: &Screen, width: u16) -> &'static str {
         (" type to filter  Enter keep  Esc clear", "")
     } else {
         (
-            " / filter  p host↔sandbox  o overlays  d diff  m merge here  M merge all  F force  L lock  r rescan  q quit",
-            " / filter  p paths  d diff  m/M merge  F/L  q quit",
+            " / filter  p host↔sandbox  o overlays  d diff  m merge here  M merge to…  F force  L lock  r rescan  q quit",
+            " / filter  p paths  d diff  m merge  M merge to…  F/L  q quit",
         )
     };
     if narrow.is_empty() || usize::from(width) >= wide.chars().count() {
@@ -499,7 +524,48 @@ mod tests {
             "{text}"
         );
         // The short help replaces the long one when it does not fit.
-        assert!(render(&screen, 80, 16)?.contains("m/M merge  F/L"));
+        assert!(render(&screen, 80, 16)?.contains("m merge  M merge to…  F/L"));
+        Ok(())
+    }
+
+    #[test]
+    fn merge_to_defaults_to_the_sandbox_directory_and_cancels_without_copying() -> Result<()> {
+        use crate::command::merge::copy::CopyPreview;
+        let mut screen = screen();
+        screen.key(Down, 1);
+        screen.key(Down, 1);
+        screen.key(Char('M'), 1);
+        let text = render(&screen, 100, 18)?;
+        assert!(
+            text.contains("Merge to…") && text.contains("/work/app▏"),
+            "{text}"
+        );
+        screen.key(Esc, 1);
+        assert!(screen.dialog.is_none());
+        screen.key(Char('M'), 1);
+        let Step::PreviewCopy(request) = screen.key(Enter, 1) else {
+            panic!("expected a preview")
+        };
+        assert_eq!(request.directory, Path::new("/work/app"));
+        let paths: Vec<_> = request.files.iter().map(|f| f.relative.as_path()).collect();
+        assert_eq!(
+            paths,
+            [Path::new("a/b/c/new.rs"), Path::new("a/b/c/old.rs")]
+        );
+        screen.dialog = Some(Dialog::Copy {
+            preview: CopyPreview {
+                request,
+                overwrites: ["a/b/c/old.rs".into()].into(),
+            },
+            first: 0,
+        });
+        let text = render(&screen, 100, 18)?;
+        assert!(
+            text.contains("Host  /work/app") && text.contains("overwrite  a/b/c/old.rs"),
+            "{text}"
+        );
+        assert!(matches!(screen.key(Esc, 1), Step::Stay));
+        assert!(screen.dialog.is_none());
         Ok(())
     }
 

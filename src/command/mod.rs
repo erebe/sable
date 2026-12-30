@@ -42,7 +42,10 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
             name,
             filter,
             force,
-        } => merge::run(&store, &name, &filter, force),
+        } => match filter {
+            Some(path) => merge::run(&store, &name, &path, force),
+            None => changes_view::browse(&store, &name, std::path::Path::new("/")),
+        },
         Command::Stop { name } => stop::stop(&store, &name),
         Command::Logs {
             name,

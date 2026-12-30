@@ -27,7 +27,7 @@ To try it, pick an unused sandbox name and a path in your home directory.
 "$bin" diff experiment
 ```
 
-Review the changes before deciding whether to merge. In a terminal, `diff` opens the [change browser](#browse-and-merge-changes), which merges what you pick after asking; `merge` applies a path without asking. Removing the sandbox discards its saved overlay and leaves any previously merged changes on the host.
+Review the changes before deciding whether to merge. In a terminal, `sbl diff NAME` and `sbl merge NAME` open the [change browser](#browse-and-merge-changes). `sbl merge NAME -f PATH` applies a path without asking. Removing the sandbox discards its saved overlay and leaves any previously merged changes on the host.
 
 ```sh
 "$bin" merge experiment
@@ -51,7 +51,8 @@ Use `sbl NAME` or `sbl launch NAME` to create or reopen a sandbox. Without a pro
 | `sbl layout add NAME TYPE PATH [DST]` | Append an explicit mount to an existing sandbox, applied from its next launch. |
 | `sbl layout remove NAME DST` or `sbl layout rm NAME DST` | Remove an explicit mount by its sandbox destination, effective on the next launch. |
 | `sbl diff NAME [-f PATH] [--plain]` | Browse added (A), modified (M), deleted (D) and replaced (R) paths under an absolute path (default `/`) in the [change browser](#browse-and-merge-changes). With `--plain` or redirected stdin or stdout, print one change per line. A running sandbox can change during inspection. The browser can also merge, with `-F` and the lock bypass on by default. |
-| `sbl merge NAME -f PATH [-F]` | Apply changes under an absolute path without asking; `-f /` applies everything. The path is required. `-F` or `--force` overrides timestamp conflicts. A busy sandbox is merged anyway, with a warning (see [Merge behavior](#merge-behavior)). To review and pick what to merge, use the [change browser](#browse-and-merge-changes) of `sbl diff`. |
+| `sbl merge NAME` | Open the [change browser](#browse-and-merge-changes) in a terminal to merge in place (`m`) or copy to a host directory (`M`). |
+| `sbl merge NAME -f PATH [-F]` | Apply changes under an absolute path without asking; `-f /` applies everything. Outside a terminal, `-f` is required. `-F` or `--force` overrides timestamp conflicts. A busy sandbox is merged anyway, with a warning (see [Merge behavior](#merge-behavior)). |
 | `sbl completion bash` or `sbl completion fish` | Install Tab completion for the shell. See [Shell completion](#shell-completion). |
 | `sbl hyprland` | Move each window a sandbox opens to its own Hyprland workspace. See [Sandbox windows in Hyprland](#sandbox-windows-in-hyprland). |
 | `sbl remove NAME` or `sbl rm NAME` | Delete the saved sandbox unless it is locked. `-f` (`--force`) first [stops the launch](#stop-a-sandbox). |
@@ -596,7 +597,7 @@ With the default store, `sbl demo` sets `SANDBOX=/workspaces/demo` and `SANDBOX_
 
 ## Browse and merge changes
 
-With interactive stdin and stdout, `sbl diff NAME` opens the change browser. It shows the changed paths under the filter (default `/`) as a tree with three levels open below `/`. Each change shows its letter on the right; implicit parent directories have none. The details under the tree show the change's host path and where it appears in the sandbox, with the overlay that maps it. `sbl diff` takes no lock to browse, so it works on a running sandbox, and opens the sandbox only for each merge.
+With interactive stdin and stdout, `sbl diff NAME` and `sbl merge NAME` open the same change browser. It shows the changed paths under the filter (default `/`) as a tree with three levels open below `/`. Each change shows its letter on the right; implicit parent directories have none. The details under the tree show the change's host path and where it appears in the sandbox, with the overlay that maps it. `sbl diff` takes no lock to browse, so it works on a running sandbox, and opens the sandbox only for each merge.
 
 Move with `↑`/`↓`, `j`/`k`, `PgUp`/`PgDn`, `g`/`G`. `←`/`→` (or `h`/`l`) fold, open and move between levels, and `Enter` or `Space` toggles a directory. Press `q` or `Ctrl-C` to quit. `Esc` clears an active filter, then quits.
 
@@ -605,11 +606,14 @@ Move with `↑`/`↓`, `j`/`k`, `PgUp`/`PgDn`, `g`/`G`. `←`/`→` (or `h`/`l`)
 - `o` lists the overlay mounts, `sandbox → host`, with the number of changes under each source. `Enter` jumps to it in the tree.
 - `d`, or `Enter` on a file, shows the content of every change under the cursor as one unified diff, host side first. It goes through [delta](https://github.com/dandavison/delta) with your delta settings when `delta` is on `PATH`, otherwise through `$PAGER` (default `less -R`). Directories, links and special files get a one-line description. Quitting the pager returns to the tree.
 - `r` scans the sandbox again.
-- `m` merges the subtree under the cursor, like `-f PATH`, and `M` merges everything under the command's filter. A directory above the filter merges only the filter. In sandbox paths, `m` needs one host directory that holds all the changes under the cursor; otherwise press `p`. Each merge first shows how many changes it applies, the host path it writes, where the sandbox shows that path (or `not under one overlay`), and the force and lock settings: press `y` to merge or any other key to cancel. When force is off and host paths changed since the baseline, it lists them instead: press `F` to merge anyway.
+- `m` merges the subtree under the cursor in place, like `-f PATH`. A directory above the filter merges only the filter. In sandbox paths, `m` needs one host directory that holds all the changes under the cursor; otherwise press `p`. Each merge first shows how many changes it applies, the host path it writes, where the sandbox shows that path (or `not under one overlay`), and the force and lock settings: press `y` to merge or any other key to cancel. When force is off and host paths changed since the baseline, it lists them instead: press `F` to merge anyway.
+- `M` (**Merge to…**) copies the selected file or the changed files under the selected directory to a host directory. The picker starts at the sandbox path, even in host view. For a file, it starts at the parent and keeps the filename. If there is no sandbox mapping, it starts at the host path. Type or paste an absolute directory, use ↑/↓ and Tab to complete it, ← for the parent or Home to clear. Press Enter to preview the files and overwrites, then `y` to copy or Esc to cancel. With force off, overwriting existing files requires `F` instead of `y`.
 - `F` toggles force, like `sbl merge -F`: merges overwrite host paths changed since the baseline. It starts on; the title shows `force` while it is on.
-- `L` toggles the lock bypass, which `sbl merge` always uses. It starts on, so a merge copies from a running sandbox, with the risks described in [Merge behavior](#merge-behavior); the title shows `no lock`. Off, a merge fails with `sandbox NAME is busy` while another process holds the lock. Either way, the browser takes a free lock only for the scan and the copy of each merge. Merged changes show `✓`: the saved overlay keeps them, so a later scan still lists them. On quit, `sbl merge` prints how many paths it merged.
+- `L` toggles the lock bypass, which `sbl merge NAME -f PATH` always uses. It starts on, so a merge copies from a running sandbox, with the risks described in [Merge behavior](#merge-behavior); the title shows `no lock`. Off, a merge fails with `sandbox NAME is busy` while another process holds the lock. Either way, the browser takes a free lock only for the scan and the copy of each merge. Merged changes show `✓`: the saved overlay keeps them, so a later scan still lists them. On quit, `sbl merge` prints how many paths it merged.
 
-Each merge from the browser follows the same rules as `sbl merge -f PATH`, described below.
+For example, if the host's `/home/erebe/src/app` appears as `/work/app` in the sandbox, `M` on that directory suggests `/work/app`. Choosing `/tmp/review` copies a changed `src/main.rs` to `/tmp/review/src/main.rs`. Folded files are included; paths filtered out of the tree are not. `M` copies files and symlinks, skips deletions, and never advances the merge baseline. It creates missing directories only after confirmation and refuses symlink destinations and paths inside the sandbox store.
+
+In-place merges (`m`) follow the same rules as `sbl merge NAME -f PATH`, described below.
 
 ## Merge behavior
 
@@ -619,7 +623,7 @@ The lower filesystem stays live. A diff shows upper-layer entries relative to th
 
 Merges are **non-atomic**. Replacements are removed before copying, and ordinary deletions run after a successful copy. A failure can leave partial changes. The copy uses a NUL-delimited rsync file list and skips extended attributes and ACLs. The saved overlay remains available after merging. Review `diff` before merging again.
 
-`sbl merge` takes the sandbox lock when it is free. When the sandbox is running, merging, or being removed, it warns and merges anyway, as the browser does unless `L` turns the bypass off. **This is unsafe.** The lock holder can change `upper/` while the merge runs. A file still being written can reach the host half-written, changes made after the scan are skipped, and a concurrent `sbl rm` can delete files while rsync reads them. After a full merge, the conflict timestamp also covers sandbox writes that were not merged. Prefer stopping the sandbox first, or merge a running one only when its writes under the merged paths have finished.
+`sbl merge NAME -f PATH` takes the sandbox lock when it is free. When the sandbox is running, merging, or being removed, it warns and merges anyway, as the browser does unless `L` turns the bypass off. **This is unsafe.** The lock holder can change `upper/` while the merge runs. A file still being written can reach the host half-written, changes made after the scan are skipped, and a concurrent `sbl rm` can delete files while rsync reads them. After a full merge, the conflict timestamp also covers sandbox writes that were not merged. Prefer stopping the sandbox first, or merge a running one only when its writes under the merged paths have finished.
 
 ## Development
 

@@ -451,6 +451,51 @@ fn filtered_deletion_does_not_replace_an_opaque_parent() {
 }
 
 #[test]
+#[ignore = "requires util-linux script and a pseudo-terminal"]
+fn diff_and_merge_offer_the_same_copy_picker_in_a_terminal() -> std::io::Result<()> {
+    use std::io::Read;
+    let f = Fixture::new();
+    populate_saved(&f, None);
+    let upper = f
+        .store
+        .join("demo/upper")
+        .join(f.host.strip_prefix("/").unwrap());
+    fs::write(upper.join("selected.txt"), "selected")?;
+    fs::write(upper.join("other.txt"), "not selected")?;
+    for command in ["diff", "merge"] {
+        let destination = f.dir.path().join(command);
+        let mut browser = Command::new("script")
+            .args([
+                "-qec",
+                "stty rows 28 cols 100; exec timeout 10s \"$SBL_TEST_EXE\" \"$BROWSER_CMD\" demo",
+                "/dev/null",
+            ])
+            .env("SANDBOX_ROOT", &f.store)
+            .env("SBL_TEST_EXE", env!("CARGO_BIN_EXE_sbl"))
+            .env("BROWSER_CMD", command)
+            .env("TERM", "xterm-256color")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        // Wait for the alternate screen so the terminal is already in raw mode.
+        browser.stdout.as_mut().unwrap().read_exact(&mut [0])?;
+        write!(
+            browser.stdin.take().unwrap(),
+            "/selected.txt\rM\x1b[200~{}\x1b[201~\ryq",
+            destination.display()
+        )?;
+        success(browser.wait_with_output()?);
+        assert_eq!(
+            fs::read_to_string(destination.join("selected.txt"))?,
+            "selected"
+        );
+        assert!(!destination.join("other.txt").exists());
+        assert!(!f.host.join("selected.txt").exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn checks_conflicts_and_requires_a_filter() {
     let f = Fixture::new();
     let upper = f.populate();

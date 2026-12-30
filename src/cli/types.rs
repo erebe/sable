@@ -9,6 +9,7 @@ use std::{
     env,
     ffi::OsString,
     fmt,
+    io::{self, IsTerminal},
     path::{Component, PathBuf},
 };
 
@@ -147,8 +148,8 @@ pub(crate) enum Command {
     /// Show additions (A), modifications (M), deletions (D) and replacements (R)
     ///
     /// In a terminal, browse them as a tree with host and sandbox paths, read file
-    /// diffs through delta or $PAGER, and merge a subtree (m) or all of them (M)
-    /// after confirming. Force (F) and ignoring a busy lock (L) start on.
+    /// diffs through delta or $PAGER, merge in place (m), or copy the selection
+    /// to a host directory (M). Force (F) and ignoring a busy lock (L) start on.
     /// Elsewhere, print one change per line.
     Diff {
         #[command(flatten)]
@@ -157,20 +158,21 @@ pub(crate) enum Command {
         #[arg(long)]
         plain: bool,
     },
-    /// Apply a sandbox's changes under a host path to the host filesystem
+    /// Review changes in a terminal, or merge immediately with -f PATH
     ///
-    /// Merges without asking, even while the sandbox runs: writes it makes during
-    /// the merge can be copied half-written or missed. To review and pick what to
-    /// merge, use 'sbl diff' in a terminal.
+    /// Without -f, open the same browser as 'sbl diff': m merges in place and M
+    /// copies to a chosen host directory. With -f, merge without asking, even
+    /// while the sandbox runs. Concurrent writes may be incomplete or missed.
+    /// Outside a terminal, -f is required.
     Merge {
         #[arg(value_parser = name)]
         name: String,
         /// Apply only this absolute path and its descendants ('/' for everything)
-        #[arg(short, long, value_name = "PATH", required = true,
+        #[arg(short, long, value_name = "PATH", required = !io::stdin().is_terminal() || !io::stdout().is_terminal(),
               value_parser = PathBufValueParser::new().try_map(absolute_path))]
-        filter: PathBuf,
+        filter: Option<PathBuf>,
         /// Allow overwriting newer host files
-        #[arg(short = 'F', long)]
+        #[arg(short = 'F', long, requires = "filter")]
         force: bool,
     },
     /// Delete a sandbox and all its saved changes, then run its post_delete hook
