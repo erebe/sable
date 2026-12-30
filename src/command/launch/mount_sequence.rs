@@ -49,7 +49,7 @@ impl HostSession {
         store_root: &Path,
     ) -> Result<Self> {
         // Runtime sockets, devices and generated system files belong to the current session.
-        let mut layout = xdg_runtime_dir::discover(runtime_dir, plan.no_dbus)?;
+        let mut layout = xdg_runtime_dir::discover(runtime_dir, plan.dbus)?;
         // Alternate roots supply their own /etc. Never copy in the host's SSH files.
         if plan.root == Path::new("/") {
             layout = layout.merge(ssh_config::discover(store_root)?);
@@ -255,7 +255,7 @@ mod tests {
             },
             extra,
             no_net: false,
-            no_dbus: false,
+            dbus: false,
             expose_layout: false,
             containers: false,
             env: BTreeMap::new(),

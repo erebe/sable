@@ -24,7 +24,7 @@ struct ConfigFile {
     mounts: MountList,
     profile: MountList,
     no_net: bool,
-    no_dbus: bool,
+    dbus: SavedDbus,
     env: BTreeMap<String, String>,
     // Absent in configs saved before these settings existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -39,6 +39,13 @@ struct ConfigFile {
     exec: Option<SavedCommand>,
     #[serde(default)]
     hooks: HookList,
+}
+
+/// Same shape as in a profile, so the saved setting reads the same.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedDbus {
+    enabled: bool,
 }
 
 // Unlike profiles, saved commands are always argument lists, never scalars.
@@ -133,7 +140,7 @@ impl From<&LaunchPlan> for ConfigFile {
             mounts: (&plan.mounts).into(),
             profile: (&plan.extra).into(),
             no_net: plan.no_net,
-            no_dbus: plan.no_dbus,
+            dbus: SavedDbus { enabled: plan.dbus },
             expose_layout: plan.expose_layout,
             containers: plan.containers,
             env: plan.env.clone(),
@@ -152,7 +159,7 @@ impl From<ConfigFile> for LaunchPlan {
             mounts: config.mounts.into(),
             extra: config.profile.into(),
             no_net: config.no_net,
-            no_dbus: config.no_dbus,
+            dbus: config.dbus.enabled,
             expose_layout: config.expose_layout,
             containers: config.containers,
             env: config.env,
@@ -317,7 +324,7 @@ profile:
       kind: {Overlay: {src: /projects/café}}
   excluded_roots: [/projects]
 no_net: true
-no_dbus: false
+dbus: {enabled: true}
 expose_layout: true
 containers: true
 env:
@@ -395,7 +402,7 @@ hooks:
     fn configs_saved_before_later_settings_still_load() -> Result<()> {
         let empty = "{entries: [], excluded_roots: []}";
         let yaml = format!(
-            "mounts: {empty}\nprofile: {empty}\nno_net: false\nno_dbus: false\nenv: {{}}\n"
+            "mounts: {empty}\nprofile: {empty}\nno_net: false\ndbus: {{enabled: false}}\nenv: {{}}\n"
         );
         let plan = LaunchPlan::from(serde_saphyr::from_str::<ConfigFile>(&yaml)?);
         assert!(plan.ch_dir.is_none() && plan.exec.is_none() && !plan.expose_layout);

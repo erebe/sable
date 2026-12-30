@@ -617,7 +617,7 @@ fn remove_runs_the_saved_post_delete_hook_after_deleting_the_sandbox() {
     fs::write(
         f.store.join("demo/config.yaml"),
         format!(
-            "mounts: {empty}\nprofile: {empty}\nno_net: false\nno_dbus: false\nenv: {{}}\n\
+            "mounts: {empty}\nprofile: {empty}\nno_net: false\ndbus: {{enabled: false}}\nenv: {{}}\n\
              hooks:\n  post_delete: [[sh, -c, 'test ! -e \"$SANDBOX\" && echo \"$SABLE_HOOK $SANDBOX_NAME\" > \"$0\"', '{}']]\n",
             marker.display()
         ),
@@ -668,7 +668,7 @@ fn remove_reports_a_failing_hook_command_and_runs_the_next_ones() {
     fs::write(
         f.store.join("demo/config.yaml"),
         format!(
-            "mounts: {empty}\nprofile: {empty}\nno_net: false\nno_dbus: false\nenv: {{}}\n\
+            "mounts: {empty}\nprofile: {empty}\nno_net: false\ndbus: {{enabled: false}}\nenv: {{}}\n\
              hooks: {{post_delete: [[sh, -c, 'exit 3'], [touch, '{}']]}}\n",
             marker.display()
         ),
@@ -1079,10 +1079,19 @@ layout:
     assert!(!f.store.exists());
 }
 
+/// Select a profile that shares the whole runtime directory for a new sandbox `name`.
+fn share_dbus(f: &Fixture, name: &str) {
+    let profiles = f.dir.path().join("config/sable/profile.d");
+    fs::create_dir_all(&profiles).unwrap();
+    let yaml = format!("match_name: '^{name}$'\ndbus: {{enabled: true}}");
+    fs::write(profiles.join("dbus.yaml"), yaml).unwrap();
+}
+
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn session_mounts_do_not_restore_the_sandbox_store() {
     let f = Fixture::with_user_manager();
+    share_dbus(&f, "demo");
     for _ in 0..2 {
         success(
             f.command()
@@ -1208,7 +1217,7 @@ env:
 
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
-fn isolation_defaults_to_false_and_survives_reopen() {
+fn network_is_shared_and_dbus_hidden_by_default_and_both_survive_reopen() {
     use std::os::unix::net::UnixListener;
 
     let fixture = Fixture::with_user_manager();
@@ -1219,12 +1228,22 @@ fn isolation_defaults_to_false_and_survives_reopen() {
     fs::create_dir_all(&profiles).unwrap();
     let profile = profiles.join("dev.yaml");
     for (name, yaml, private_net, hidden_bus) in [
-        ("open", Some("no_net: false\nno_dbus: false"), false, false),
-        ("network", Some("no_net: true"), true, false),
-        ("dbus", Some("no_dbus: true"), false, true),
-        ("both", Some("no_net: true\nno_dbus: true"), true, true),
-        ("default", Some("layout: {}"), false, false),
-        ("no-profile", None, false, false),
+        (
+            "explicit",
+            Some("no_net: false\ndbus: {enabled: false}"),
+            false,
+            true,
+        ),
+        ("network", Some("no_net: true"), true, true),
+        ("dbus", Some("dbus: {enabled: true}"), false, false),
+        (
+            "both",
+            Some("no_net: true\ndbus: {enabled: true}"),
+            true,
+            false,
+        ),
+        ("default", Some("layout: {}"), false, true),
+        ("no-profile", None, false, true),
     ] {
         for first_launch in [true, false] {
             let mut cmd = fixture.command();
@@ -1411,7 +1430,7 @@ fn reopening_without_a_program_runs_the_one_given_at_creation() {
 
 #[test]
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
-fn merged_runtime_layout_preserves_desktop_access_and_hides_bus_on_request() {
+fn runtime_layout_preserves_desktop_access_and_shares_bus_on_request() {
     use std::os::unix::net::UnixListener;
 
     let fixture = Fixture::with_user_manager();
@@ -1420,21 +1439,16 @@ fn merged_runtime_layout_preserves_desktop_access_and_hides_bus_on_request() {
     let _wayland = UnixListener::bind(runtime.path().join("wayland-0")).unwrap();
 
     fs::write(runtime.path().join("shared"), "host").unwrap();
+    share_dbus(&fixture, "shared");
     let dconf = runtime.path().join("dconf");
-    for (restricted, existing) in [(false, false), (false, true), (true, true)] {
+    for (shared, existing) in [(true, false), (true, true), (false, true)] {
         if existing {
             fs::create_dir_all(&dconf).unwrap();
             fs::write(dconf.join("user"), "host").unwrap();
         }
         let mut cmd = fixture.command();
         cmd.env("XDG_RUNTIME_DIR", runtime.path());
-        if restricted {
-            let profile = fixture.dir.path().join("restricted.yaml");
-            fs::write(&profile, "match_name: '.*'\nno_dbus: true").unwrap();
-            cmd.args(["restricted", "-p"]).arg(profile);
-        } else {
-            cmd.arg("runtime");
-        }
+        cmd.arg(if shared { "shared" } else { "private" });
         let output = cmd
             .args([
                 "sh",
@@ -1458,7 +1472,7 @@ fn merged_runtime_layout_preserves_desktop_access_and_hides_bus_on_request() {
             .unwrap();
         assert_eq!(
             success(output).trim(),
-            if restricted { "hidden" } else { "visible" }
+            if shared { "visible" } else { "hidden" }
         );
         assert!(!runtime.path().join("jb.station.ij.68.sock").exists());
         if existing {
@@ -1467,8 +1481,8 @@ fn merged_runtime_layout_preserves_desktop_access_and_hides_bus_on_request() {
             assert!(!dconf.exists());
         }
     }
-    fixture.ok(&["rm", "runtime"]);
-    fixture.ok(&["rm", "restricted"]);
+    fixture.ok(&["rm", "shared"]);
+    fixture.ok(&["rm", "private"]);
 }
 
 #[test]
@@ -1750,7 +1764,8 @@ imports:
 - base
 - tool
 no_net: false
-no_dbus: false
+dbus:
+  enabled: false
 expose_layout: false
 containers: false
 env:
@@ -1993,7 +2008,9 @@ fn rejects_invalid_profiles_before_creating_a_sandbox() {
         "layout: {extra: [{type: hide, src: /srv}]}",
         "layout: {extra: {type: bind, src: /etc}}",
         "no_net: invalid",
-        "no_dbus: []",
+        "dbus: true",
+        "dbus: {enabled: []}",
+        "no_dbus: true",
         "env: KEY=value",
         "env: [KEY=value]",
         "env: {'': value}",
@@ -2521,8 +2538,9 @@ exit 97"#,
 fn populate_saved(f: &Fixture, exec: Option<&str>) {
     f.populate();
     let empty = "{entries: [], excluded_roots: []}";
-    let mut config =
-        format!("mounts: {empty}\nprofile: {empty}\nno_net: false\nno_dbus: false\nenv: {{}}\n");
+    let mut config = format!(
+        "mounts: {empty}\nprofile: {empty}\nno_net: false\ndbus: {{enabled: false}}\nenv: {{}}\n"
+    );
     if let Some(exec) = exec {
         config.push_str(&format!("exec: [{exec}]\n"));
     }
@@ -2538,7 +2556,7 @@ fn populate_saved_extra(f: &Fixture, entries: &str) -> PathBuf {
         &path,
         format!(
             "mounts: {empty}\nprofile: {{entries: [{entries}], excluded_roots: []}}\n\
-             no_net: false\nno_dbus: false\nenv: {{}}\n"
+             no_net: false\ndbus: {{enabled: false}}\nenv: {{}}\n"
         ),
     )
     .unwrap();
@@ -2593,7 +2611,7 @@ profile:
   entries: [{path: /etc, kind: {Tmpfs: {mode: null}}}]
   excluded_roots: []
 no_net: false
-no_dbus: false
+dbus: {enabled: false}
 env: {}
 ";
     fs::write(&config, saved)?;
@@ -2772,7 +2790,7 @@ fn layout_add_refuses_a_mount_an_automatic_overlay_shares_layers_with() {
     let saved = format!(
         "mounts: {{entries: [{{path: {host}, kind: {{Directory: {{overlayable: true}}}}}}], \
          excluded_roots: []}}\nprofile: {{entries: [], excluded_roots: []}}\n\
-         no_net: false\nno_dbus: false\nenv: {{}}\n"
+         no_net: false\ndbus: {{enabled: false}}\nenv: {{}}\n"
     );
     fs::write(&config, &saved).unwrap();
     fs::create_dir(f.host.join("app")).unwrap();

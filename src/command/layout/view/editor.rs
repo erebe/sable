@@ -369,7 +369,7 @@ mod tests {
         let config = store.inspect_config("demo")?;
         let empty = "{entries: [], excluded_roots: []}";
         let saved = format!(
-            "mounts: {empty}\nprofile: {empty}\nno_net: false\nno_dbus: false\nenv: {{}}\n"
+            "mounts: {empty}\nprofile: {empty}\nno_net: false\ndbus: {{enabled: false}}\nenv: {{}}\n"
         );
         fs::write(&config, &saved)?;
         let mut editor = Editor::add(root.path());

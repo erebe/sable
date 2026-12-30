@@ -187,7 +187,7 @@ mod tests {
                 excluded_roots: Vec::new(),
             },
             no_net: false,
-            no_dbus: false,
+            dbus: false,
             expose_layout: false,
             containers: false,
             env: Default::default(),

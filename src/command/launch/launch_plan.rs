@@ -30,9 +30,9 @@ pub(in crate::command) struct LaunchPlan {
     pub extra: Layout,
     /// Whether to run the sandbox in a private network namespace.
     pub no_net: bool,
-    /// Whether to limit sharing from `XDG_RUNTIME_DIR` to Wayland and audio,
-    /// leaving out the host's D-Bus session socket.
-    pub no_dbus: bool,
+    /// Whether to share the host's D-Bus session socket and the other entries of
+    /// `XDG_RUNTIME_DIR`, instead of only Wayland and audio.
+    pub dbus: bool,
     /// Whether to describe the mounts in a read-only file inside the sandbox.
     pub expose_layout: bool,
     /// Whether to run a private Podman service and share its API socket.
@@ -132,7 +132,7 @@ impl LaunchPlan {
             mounts,
             extra,
             no_net: profile.no_net,
-            no_dbus: profile.no_dbus,
+            dbus: profile.dbus.enabled,
             expose_layout: profile.expose_layout,
             containers: profile.containers,
             env: profile.env.0,

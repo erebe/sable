@@ -37,7 +37,7 @@ one picked with `-p`. Unknown fields are errors.
 | `match_name` | regex string | Sandbox names this profile applies to. Profiles only. |
 | `import` | list of partial names | Partials merged into this file, see below. |
 | `no_net` | bool | Private network namespace: no network at all. |
-| `no_dbus` | bool | Share only Wayland and audio from the user runtime directory, not the session bus. |
+| `dbus.enabled` | bool | Share the session bus and the other host entries of the user runtime directory. Off by default: only Wayland and audio are shared. |
 | `expose_layout` | bool | Describe the mounts in the read-only file `$SANDBOX_LAYOUT` inside the sandbox. |
 | `containers` | bool | Private Podman service; `podman` and `docker` work inside. Not with `no_net`. |
 | `env` | map of string to string | Variables set in the sandbox. Values are literal: `$HOME` is not expanded. |
@@ -49,7 +49,7 @@ one picked with `-p`. Unknown fields are errors.
 | `layout.extra` | list of mounts | Explicit mounts, applied in order after everything else. |
 | `hooks` | map of lists of commands | Host commands run at `post_launch`, `post_stop` and `post_delete`. |
 
-Profiles only: `match_name`, `no_net`, `no_dbus`, `expose_layout`,
+Profiles only: `match_name`, `no_net`, `dbus`, `expose_layout`,
 `containers`, `ch_dir`, `exec` and `layout.auto`. A partial may set only
 `import`, `env`, `inherit_env`, `layout.hide`, `layout.extra` and `hooks`.
 
@@ -146,6 +146,9 @@ imported several times is applied once, at its first place.
 - **Never put secrets in `env`**: values are saved in plain text with the
   sandbox. Use `inherit_env` to pass a host variable instead.
 - Do not mount the sandbox store or its parent with `bind`.
+- Leave `dbus.enabled` off unless the user asks for it: through the session bus, a
+  program can run commands on the host. If only one host socket is needed, mount
+  it with `ro-bind` instead, such as `/run/user/1000/gnupg` for gpg-agent.
 
 ## Workflow
 

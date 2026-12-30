@@ -85,7 +85,7 @@ pub(in crate::command) struct Report {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     imports: Vec<String>,
     no_net: bool,
-    no_dbus: bool,
+    dbus: DbusReport,
     expose_layout: bool,
     containers: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,6 +96,11 @@ pub(in crate::command) struct Report {
     inherit_env: Vec<String>,
     layout: LayoutReport,
     hooks: HooksReport,
+}
+
+#[derive(Serialize)]
+struct DbusReport {
+    enabled: bool,
 }
 
 #[derive(Serialize)]
@@ -197,7 +202,7 @@ impl Report {
             .unwrap_or_default();
         let Profile {
             no_net,
-            no_dbus,
+            dbus,
             expose_layout,
             containers,
             env,
@@ -227,7 +232,9 @@ impl Report {
                 .map(ToString::to_string)
                 .collect(),
             no_net,
-            no_dbus,
+            dbus: DbusReport {
+                enabled: dbus.enabled,
+            },
             expose_layout,
             containers,
             ch_dir,

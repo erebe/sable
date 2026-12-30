@@ -4,8 +4,9 @@ use super::mounts::{Entry, EntryKind, Layout};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
-/// Give applications private runtime storage and access to selected host services.
-pub(crate) fn discover(dir: Option<PathBuf>, no_dbus: bool) -> Result<Layout> {
+/// Give applications private runtime storage and access to selected host services:
+/// Wayland and audio, plus every other entry when `dbus` shares the session bus.
+pub(crate) fn discover(dir: Option<PathBuf>, dbus: bool) -> Result<Layout> {
     let mut layout = Layout::default();
     // Commands started outside a login session can run without a runtime directory.
     let Some(dir) = dir.filter(|path| path.is_dir()) else {
@@ -33,7 +34,7 @@ pub(crate) fn discover(dir: Option<PathBuf>, no_dbus: bool) -> Result<Layout> {
             || name.starts_with(b"air-ahp-")
             || name.starts_with(b"jb.station.ij.")
             || name.starts_with(b"jetbrainsd-")
-            || (no_dbus && !desktop)
+            || (!dbus && !desktop)
         {
             continue;
         }
@@ -61,13 +62,13 @@ mod tests {
     fn missing_runtime_adds_no_entries() -> Result<()> {
         let root = tempfile::tempdir()?;
         for dir in [None, Some(root.path().join("missing"))] {
-            assert!(discover(dir, false)?.entries.is_empty());
+            assert!(discover(dir, true)?.entries.is_empty());
         }
         Ok(())
     }
 
     #[test]
-    fn default_keeps_application_sockets_and_dconf_private() -> Result<()> {
+    fn shared_bus_keeps_application_sockets_and_dconf_private() -> Result<()> {
         let root = tempfile::tempdir()?;
         let dir = root.path().to_owned();
         fs::create_dir(dir.join("dconf"))?;
@@ -75,7 +76,7 @@ mod tests {
         fs::write(dir.join("jb.station.ij.68.sock"), "")?;
         fs::write(dir.join("jetbrainsd-9d69a1d1e900149b15f1268bf6eca1d7"), "")?;
         fs::write(dir.join("bus"), "")?;
-        let layout = discover(Some(dir.clone()), false)?;
+        let layout = discover(Some(dir.clone()), true)?;
         assert_eq!(
             layout.entries,
             [
@@ -93,15 +94,15 @@ mod tests {
     }
 
     #[test]
-    fn restricted_layout_creates_parent_before_selected_endpoints() -> Result<()> {
+    fn default_shares_only_wayland_and_audio_below_a_private_parent() -> Result<()> {
         let root = tempfile::tempdir()?;
         let dir = root.path().to_owned();
-        for name in ["bus", "wayland-0", "pipewire-0", "other"] {
+        for name in ["bus", "systemd", "hypr", "wayland-0", "pipewire-0", "other"] {
             fs::write(dir.join(name), "")?;
         }
         fs::create_dir(dir.join("pulse"))?;
 
-        let layout = discover(Some(dir.clone()), true)?;
+        let layout = discover(Some(dir.clone()), false)?;
         assert_eq!(layout.entries[0].path, dir);
         assert_eq!(
             layout.entries[0].kind,

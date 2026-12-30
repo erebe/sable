@@ -1,6 +1,7 @@
 //! Select and resolve the launch profile for a new sandbox.
 
 mod auto;
+mod dbus;
 mod env;
 mod exec;
 mod extra;
@@ -23,6 +24,7 @@ use std::{
 
 use crate::cli::UserDirs;
 pub(super) use auto::{AutoMode, AutoMount};
+use dbus::Dbus;
 use env::EnvVariables;
 use exec::Exec;
 pub(in crate::command) use extra::{Mappings, Mount, Sources};
@@ -49,7 +51,7 @@ pub(super) struct Profile {
     #[serde(default)]
     pub no_net: bool,
     #[serde(default)]
-    pub no_dbus: bool,
+    pub dbus: Dbus,
     /// Describe the mounts in `$SANDBOX_LAYOUT` for the program inside.
     #[serde(default)]
     pub expose_layout: bool,
@@ -80,7 +82,7 @@ impl Default for Profile {
             _match_name: Regex::new(".*").expect("valid catch-all regex"),
             import: Vec::new(),
             no_net: false,
-            no_dbus: false,
+            dbus: Dbus::default(),
             expose_layout: false,
             containers: false,
             env: EnvVariables::default(),

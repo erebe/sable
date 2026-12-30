@@ -55,7 +55,7 @@ flowchart TD
     Profile -->|auto.type| Policy
     Policy -->|mounts| Plan["LaunchPlan"]
     Extra -->|ordered mounts and exclusions| Plan
-    Profile -->|root, env, no_net, no_dbus, expose_layout, containers, ch_dir, exec, hooks| Plan
+    Profile -->|root, env, no_net, dbus, expose_layout, containers, ch_dir, exec, hooks| Plan
     Argv["Program given at creation"] -->|replaces exec| Plan
 ```
 
@@ -73,7 +73,7 @@ Profiles accept a program string or an argument list. Saved `exec` and hook comm
 
 | Lifetime | Data | Used for |
 | --- | --- | --- |
-| Saved in `config.yaml` | `root`, `mounts`, `profile` (the plan's `extra`), `no_net`, `no_dbus`, `env`, `hooks`, and `expose_layout`, `containers`, `ch_dir` and `exec` when set. `exec` holds the program given at creation, or else the profile's | Rebuild the same ordered mounts and settings on reopen |
+| Saved in `config.yaml` | `root`, `mounts`, `profile` (the plan's `extra`), `no_net`, `dbus`, `env`, `hooks`, and `expose_layout`, `containers`, `ch_dir` and `exec` when set. `exec` holds the program given at creation, or else the profile's | Rebuild the same ordered mounts and settings on reopen |
 | Stored under the sandbox directory | `upper/` and `work/`, and `containers/` with `containers: true` | Keep overlay changes, OverlayFS working directories, and the Podman service's images, volumes and socket |
 | Recomputed each run | Command-line program, translated working directory, values of the inherited variables, runtime sockets and available devices | Connect the saved plan to the current session |
 
@@ -111,7 +111,7 @@ sequenceDiagram
 
 When the worker finds the program's PID on the status pipe, it starts `post_launch` on its own thread. After Bubblewrap exits, the worker reports the hook phase to systemd (`STATUS=`, `NotifyAccess=main`) just before releasing the runtime lock. It waits for `post_launch`, then runs `post_stop` with the exit status. [`hooks`](../src/command/hooks.rs) runs each hook's commands in order on the host and only warns on failure. Ordinary `sbl diff`, `sbl merge` and `sbl rm` don't wait on the service, so `post_stop` can use them. Removal reads `post_delete` before deletion and runs it afterwards. A missing config means no hook; a damaged one is reported without blocking removal.
 
-Sable sets up `/proc` and `/dev`, then mounts tmpfs at `/tmp` and `/run` before adding session sockets. With `expose_layout`, [`layout_file::render`](../src/command/launch/layout_file.rs) describes every other assembled step, the hidden paths and the network, and Sable inserts that text right after the `/run` tmpfs as a read-only in-memory file at `/run/sable/layout`, named by `SANDBOX_LAYOUT`. Placing it there means no later mount can make its parent read-only and fail the launch. With `no_dbus`, it limits runtime sharing to Wayland and audio. It copies host SSH client drop-ins only when the root is `/`. Explicit mounts come last so a profile can cover a directory and then expose selected children.
+Sable sets up `/proc` and `/dev`, then mounts tmpfs at `/tmp` and `/run` before adding session sockets. With `expose_layout`, [`layout_file::render`](../src/command/launch/layout_file.rs) describes every other assembled step, the hidden paths and the network, and Sable inserts that text right after the `/run` tmpfs as a read-only in-memory file at `/run/sable/layout`, named by `SANDBOX_LAYOUT`. Placing it there means no later mount can make its parent read-only and fail the launch. It shares only Wayland and audio from the runtime directory, unless `dbus.enabled` adds the session bus and the other host entries. It copies host SSH client drop-ins only when the root is `/`. Explicit mounts come last so a profile can cover a directory and then expose selected children.
 
 The sandbox's Bubblewrap starts with `--clearenv`. Sable sets the inherited variables found in the worker's environment, applies saved environment overrides, then sets `SANDBOX` to the sandbox directory on the host and `SANDBOX_NAME` to the name from the command line. `no_net` requests a private network namespace. A saved `ch_dir` becomes `--chdir` as written. Otherwise, for a working directory inside the selected root, Sable translates the path relative to that root. If an explicit mount or exclusion covers the working directory, Sable omits `--chdir` so Bubblewrap can choose a fallback. A working directory outside the selected root maps to `/`. With no program on the command line, Sable runs the saved `exec`. Only foreground launches fall back to `$SHELL` or `/bin/sh`. A program given on reopen is not saved.
 

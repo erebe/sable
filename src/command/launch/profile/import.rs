@@ -375,7 +375,7 @@ mod tests {
         for field in [
             "match_name: x",
             "no_net: true",
-            "no_dbus: true",
+            "dbus: {enabled: true}",
             "expose_layout: true",
             "containers: true",
             "ch_dir: /work",

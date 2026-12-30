@@ -168,7 +168,6 @@ For example, save this as `10-development.yaml` in the profile directory to sele
 ```yaml
 match_name: '^dev-[0-9]+$'
 no_net: true
-no_dbus: true
 env:
   EDITOR: nvim
   RUST_LOG: info
@@ -179,12 +178,26 @@ layout:
       dst: /workspace
 ```
 
-The two optional isolation settings are top-level booleans. A profile can omit `layout` if it only configures isolation or environment variables.
+Two optional settings control isolation. A profile can omit `layout` if it only configures isolation or environment variables.
 
 - `no_net: true` creates a private network namespace.
-- `no_dbus: true` limits shared user runtime paths to Wayland and audio.
+- `dbus.enabled: true` shares the D-Bus session bus and the other host entries of `$XDG_RUNTIME_DIR`, such as the sockets of systemd, gpg-agent and the compositor. By default, only Wayland and audio are shared.
 
-See [Describe the sandbox to its program](#describe-the-sandbox-to-its-program) for `expose_layout` and [Run containers](#run-containers) for `containers`, two more top-level booleans.
+```yaml
+dbus:
+  enabled: true
+```
+
+**Enable it only for programs you trust.** Through the session bus, a program can ask the host's systemd to run commands outside the sandbox, even with `no_net: true`. Without it, desktop notifications, portals (including screen sharing) and the keyring are unavailable. So is gpg-agent, which signs commits and may serve your SSH keys. To share only gpg-agent, mount its sockets instead:
+
+```yaml
+layout:
+  extra:
+    - type: ro-bind
+      src: /run/user/1000/gnupg
+```
+
+See [Describe the sandbox to its program](#describe-the-sandbox-to-its-program) for `expose_layout` and [Run containers](#run-containers) for `containers`, two top-level booleans.
 
 Both settings default to `false` and are saved with the sandbox. Without a profile, Sable uses the same defaults. The environment variables `SANDBOX_NO_NET` and `SANDBOX_NO_DBUS` have no effect.
 
@@ -487,7 +500,7 @@ layout:
     - {type: overlay, xdg: [fish]}
 ```
 
-A partial may set `import`, `env`, `inherit_env`, `layout.hide`, `layout.extra` and `hooks`, with the same syntax as in a profile. Settings a sandbox has only once, `match_name`, `no_net`, `no_dbus`, `expose_layout`, `containers`, `ch_dir`, `exec` and `layout.auto`, belong in the profile and are rejected in a partial. Partials can import other partials. Their names are file names without `.yaml`, made of letters, digits, `_`, `-` and `.`. Sable reads partials from the profile directory, even for a profile given with `-p ./profile.yaml`, and never selects a file in `partials/` as a profile.
+A partial may set `import`, `env`, `inherit_env`, `layout.hide`, `layout.extra` and `hooks`, with the same syntax as in a profile. Settings a sandbox has only once, `match_name`, `no_net`, `dbus`, `expose_layout`, `containers`, `ch_dir`, `exec` and `layout.auto`, belong in the profile and are rejected in a partial. Partials can import other partials. Their names are file names without `.yaml`, made of letters, digits, `_`, `-` and `.`. Sable reads partials from the profile directory, even for a profile given with `-p ./profile.yaml`, and never selects a file in `partials/` as a profile.
 
 Sable merges the imports when it creates the sandbox, in this order: each import in the order listed, after its own imports, then the importing file itself. A partial imported several times is applied once, at its first place.
 
@@ -548,7 +561,7 @@ With the default store, `sbl demo` sets `SANDBOX=/workspaces/demo` and `SANDBOX_
 - Sable automatically adds the active store (`/workspaces` by default) to the sandbox's hidden paths. Use `layout.hide.src` for additional paths such as `/boot`, `/mnt` or `/srv`.
 - The launcher splits directories around nested mounts and the store. Entries created directly in reconstructed directories such as `/` are temporary. Small standalone files there are copied into RAM. Large ones and unsupported filesystems are mounted read-only.
 - `/tmp` and `/run` are temporary, with selected runtime mounts for desktop applications. OpenSSH configuration drop-ins under `/etc/ssh/ssh_config.d` are temporary copies. `/etc/subuid` and `/etc/subgid` appear empty and read-only.
-- Each run gets a private, writable `$XDG_RUNTIME_DIR` (mode `0700`). The launcher mounts existing top-level host entries read-only at startup, except for `dconf` and JetBrains paths `air-ahp-*` and `jb.station.ij.*`. New top-level entries stay local to the session that creates them. Desktop applications can still change host settings through the session bus when it is shared.
+- Each run gets a private, writable `$XDG_RUNTIME_DIR` (mode `0700`). At startup, the launcher mounts the host's `wayland-*`, `pipewire-0` and `pulse` entries read-only. With `dbus.enabled: true`, it mounts every other existing top-level entry too, except for `dconf` and JetBrains paths `air-ahp-*`, `jb.station.ij.*` and `jetbrainsd-*`. New top-level entries stay local to the session that creates them. Desktop applications can still change host settings through the session bus when it is shared.
 
 **Use this for filesystem experiments with trusted commands.** Programs can still read your home directory, including SSH keys, and inherit the environment variables listed in [Launch profiles](#launch-profiles), such as `SSH_AUTH_SOCK`. Host sockets, the network and GPU devices may be available. A read-only socket mount still permits communication.
 
