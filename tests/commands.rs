@@ -3209,3 +3209,97 @@ fn completion_installs_where_each_shell_loads_it() {
         assert_eq!(f.ok(&["completion", shell, "--print"]), installed);
     }
 }
+
+#[test]
+fn the_user_option_needs_root_and_creates_nothing_without_it() {
+    let f = Fixture::new();
+    let error = f.err(&["-u", "root", "demo", "true"]);
+    assert!(error.contains("--user needs root"), "{error}");
+    assert!(!f.store.exists());
+}
+
+/// Run sbl as root of a user namespace, with root's home, where `getent` only knows
+/// `ada`. Her uid has no runtime directory on the host.
+fn as_root(f: &Fixture) -> Command {
+    let entry = format!("ada:x:4294000:4294000::{}:/bin/ada-sh", f.host.display());
+    write_tool(
+        f,
+        "getent",
+        &format!("test \"$*\" = 'passwd -- ada' || exit 2\necho '{entry}'"),
+    );
+    let mut command = Command::new("unshare");
+    command.args(["--map-root-user", env!("CARGO_BIN_EXE_sbl")]);
+    for (key, value) in f.command().get_envs() {
+        command.env(key, value.unwrap());
+    }
+    command
+        .env("HOME", f.dir.path().join("root"))
+        .env("XDG_RUNTIME_DIR", f.dir.path())
+        .env_remove("XDG_CONFIG_HOME");
+    command
+}
+
+#[test]
+#[ignore = "requires unprivileged user namespaces"]
+fn root_uses_the_profiles_and_home_of_the_selected_user() {
+    let f = Fixture::new();
+    for (home, extra) in [(&f.host, "ada"), (&f.dir.path().join("root"), "root")] {
+        let profiles = home.join(".config/sable/profile.d");
+        fs::create_dir_all(&profiles).unwrap();
+        fs::create_dir(home.join(extra)).unwrap();
+        fs::write(
+            profiles.join("demo.yaml"),
+            format!("match_name: '^demo$'\nlayout: {{extra: [{{type: ro-bind, src: ~/{extra}}}]}}"),
+        )
+        .unwrap();
+    }
+    let check = |user: &[&str]| {
+        let output = as_root(&f)
+            .args(user)
+            .args(["profile", "check", "demo"])
+            .output()
+            .unwrap();
+        success(output)
+    };
+    let ada = f.host.join("ada").display().to_string();
+    assert!(check(&["-u", "ada"]).contains(&ada));
+    let root = check(&[]);
+    assert!(root.contains("root/root") && !root.contains(&ada), "{root}");
+
+    let output = as_root(&f)
+        .args(["-u", "nobody-here", "demo", "true"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("no account for --user"), "{error}");
+    assert!(!f.store.exists());
+}
+
+#[test]
+#[ignore = "requires unprivileged user namespaces"]
+fn a_launch_as_root_passes_the_selected_users_environment_to_the_service() {
+    let f = Fixture::new();
+    populate_saved(&f, None);
+    // Root's launches use the system manager, which the shared fake does not expect.
+    write_tool(&f, "systemctl", "echo LoadState=not-found\nexit 4");
+    write_tool(
+        &f,
+        "systemd-run",
+        r#"echo "$HOME $USER $LOGNAME $SHELL ${XDG_RUNTIME_DIR-unset}""#,
+    );
+    let output = as_root(&f)
+        .args(["-u", "ada", "-d", "demo", "true"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        success(output),
+        format!("{} ada ada /bin/ada-sh unset\n", f.host.display())
+    );
+    let args = f.recorded_args("systemd-run").unwrap();
+    for name in ["HOME", "USER", "LOGNAME", "SHELL"] {
+        assert!(args.contains(&format!("--setenv={name}")), "{args:?}");
+    }
+    assert!(!args.contains(&"--setenv=XDG_RUNTIME_DIR".into()));
+    assert!(args.contains(&"--system".into()), "{args:?}");
+}

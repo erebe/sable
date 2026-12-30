@@ -1,5 +1,6 @@
 //! Shared Linux filesystem helpers.
 
+pub(crate) mod account;
 pub(crate) mod bwrap;
 pub(crate) mod display;
 pub(crate) mod dns_resolver;

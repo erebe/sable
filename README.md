@@ -8,7 +8,7 @@ This Rust implementation shares the Bash script's disk layout. It uses [linuxuti
 
 Use a recent stable Rust compiler, Linux with unprivileged user namespaces and OverlayFS, and a `bwrap` build with `--overlay` support. Merging also requires `rsync`.
 
-Every launch, including a foreground shell, requires systemd 254 or later with a running user manager, `systemd-run` and `systemctl`. Root, for example under `sudo`, uses the system manager instead. There is no direct-launch fallback. Filesystem operations such as `sbl list --plain`, `sbl diff`, `sbl merge` and `sbl rm` without `-f` don't need the manager.
+Every launch, including a foreground shell, requires systemd 254 or later with a running user manager, `systemd-run` and `systemctl`. Root, for example under `sudo`, uses the system manager instead, and `-u` also requires `getent`. There is no direct-launch fallback. Filesystem operations such as `sbl list --plain`, `sbl diff`, `sbl merge` and `sbl rm` without `-f` don't need the manager.
 
 **Before upgrading**, exit foreground sandboxes and stop detached ones with the old Sable. The new version won't stop launches it can't identify.
 
@@ -43,6 +43,7 @@ Use `sbl NAME` or `sbl launch NAME` to create or reopen a sandbox. Without a pro
 | `sbl [launch] NAME [-p NAME_OR_FILE] PROGRAM [ARGS...]` | Create a sandbox or run a command with its saved mount layout. |
 | `sbl [launch] NAME [-p NAME_OR_FILE]` | Create or reopen a sandbox and run its saved program or a shell. |
 | `sbl [launch] -d NAME [PROGRAM [ARGS...]]` | [Run in the background](#run-in-the-background) and return once the service starts. |
+| `sudo sbl -u USER COMMAND` | Run any `sbl` command as root with the home and profiles of `USER`. See [Launch as root with your own setup](#launch-as-root-with-your-own-setup). |
 | `sbl stop NAME` | [Stop a foreground or detached sandbox](#stop-a-sandbox). |
 | `sbl logs NAME [-f] [-n COUNT]` | Read the user journal (the system journal as root) for this unit name. `-f` follows new entries, `-n` limits the number of lines. |
 | `sbl list [--plain]` or `sbl ls` | Show the sandboxes of the current store in a table to start, stop or delete them, or print their names. See [Manage sandboxes from the list](#manage-sandboxes-from-the-list). |
@@ -72,6 +73,32 @@ sbl stop demo
 ```
 
 Detached output goes to the user journal; foreground output goes to the caller. Unit names are shared across stores for the same user, so two stores can't run the same name at once. Root's launches live in the system manager, so `sudo sbl stop`, `sudo sbl logs` and `sudo sbl list` only see sandboxes started as root, and your own `sbl` only sees yours. Sable won't control another store's service, but `sbl logs` reads by name alone and can show history from other stores and earlier versions.
+
+### Launch as root with your own setup
+
+Under `sudo`, Sable uses root's setup: profiles come from `/root/.config/sable/profile.d`, `~` means `/root` and the program gets `HOME=/root`. Name a user with `-u` (`--user`) to use that user's setup instead:
+
+```sh
+sudo sbl -u "$USER" demo
+sudo sbl -u "$USER" profile check demo   # the profile that launch would get
+```
+
+`-u` takes a name or a uid and works with every subcommand. Arguments after the program still go to the program. Sable reads the account with `getent passwd` and sets:
+
+| Variable | Value |
+| --- | --- |
+| `HOME`, `USER`, `LOGNAME`, `SHELL` | From the account |
+| `XDG_RUNTIME_DIR` | `/run/user/UID`, or unset if the user has no such directory |
+| `XDG_CONFIG_HOME` and the other XDG directories | Unchanged. If unset, as is usual under `sudo`, they default to directories in the user's home |
+
+Every other variable, including `PATH`, stays as `sudo` passed it. `sudo` usually drops `SANDBOX_ROOT`, `WAYLAND_DISPLAY` and `SSH_AUTH_SOCK`: use `--sandbox-root`, or keep them with `sudo --preserve-env=SANDBOX_ROOT,WAYLAND_DISPLAY`.
+
+Unlike `sudo -u`, `sbl -u` does not switch user, so it needs root and everything still runs as root:
+
+- **The user's profiles decide what runs as root**, including hooks. Use `-u` only with a user you trust with root.
+- New store entries, folders created for a profile, files written through `bind` mounts or `dbus.enabled`, and installed completion scripts belong to root. Use `sudo` for later commands on the sandbox too.
+- Pass `-u` on every launch. Reopening keeps the saved mounts but takes the environment from the current command, so without `-u` the program gets `HOME=/root` again.
+- `containers: true` uses root's subordinate ID ranges, so `/etc/subuid` and `/etc/subgid` must list some for root.
 
 ### Stop a sandbox
 

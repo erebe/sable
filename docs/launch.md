@@ -4,6 +4,8 @@
 
 The caller prepares the sandbox with [`LaunchPlan::prepare_sandbox`](../src/command/launch/launch_plan.rs). A transient systemd user service reopens it and runs [`launch::run`](../src/command/launch/run.rs). Both foreground and detached launches require a running user manager and systemd 254 or later; there is no direct fallback. Root has no user manager under `sudo`, so [`Scope`](../src/command/systemd_service/scope.rs) sends root's launches, lookups, stops and logs to the system manager (`--system` instead of `--user`). Each manager has its own units, so neither side sees the other's launches.
 
+With `-u USER`, [`Cli::parse_as_user`](../src/cli/types.rs) parses the arguments, then has [`account::assume`](../src/utils/account.rs) replace `HOME`, `USER`, `LOGNAME`, `SHELL` and `XDG_RUNTIME_DIR` in the process environment with the values of that account. It builds the `Cli` again afterwards, because the launch arguments read the home, XDG directories, shell and runtime directory from the environment. Everything later, including the variables forwarded to the worker, the hooks and the `sbl` processes that `sbl list` starts, sees only the changed environment, so nothing else handles the option. The uid stays 0, and `Scope` and the store checks keep using it. Changing the environment is the only `unsafe` code in Sable: it is sound because it runs before any thread starts.
+
 ## 1. Create or reopen
 
 ```mermaid

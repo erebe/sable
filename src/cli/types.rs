@@ -1,7 +1,7 @@
 //! Sandbox management commands and the default launch syntax.
 
 use clap::{
-    Args, Parser, Subcommand, ValueEnum,
+    Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
     builder::{OsStringValueParser, PathBufValueParser, TypedValueParser},
 };
 use std::{
@@ -40,6 +40,7 @@ const DEFAULT_SANDBOX_ROOT: &str = "/workspaces";
   sbl diff demo -f \"$HOME/progs\"
   sbl merge demo -f \"$HOME/progs\"
   sbl rm demo
+  sudo sbl -u $USER demo
   sbl completion fish
   sbl hyprland
 
@@ -50,6 +51,12 @@ pub(crate) struct Cli {
     #[arg(long, global = true, env = "SANDBOX_ROOT", value_name = "DIR", default_value = DEFAULT_SANDBOX_ROOT,
           value_parser = OsStringValueParser::new().map(sandbox_root))]
     pub sandbox_root: PathBuf,
+    /// As root, use the home, profiles, shell and runtime directory of this user
+    ///
+    /// Takes a name or a uid. Unlike 'sudo -u', it does not switch user: sbl, the
+    /// program and the hooks still run as root, and the files they create belong to root.
+    #[arg(short, long, global = true, value_name = "USER")]
+    user: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
     #[command(flatten)]
@@ -57,6 +64,23 @@ pub(crate) struct Cli {
 }
 
 impl Cli {
+    /// Parse the command line, exiting on a usage error. With `--user`, call `assume` to
+    /// switch the environment to that user first: building the arguments reads the home,
+    /// XDG directories, shell and runtime directory from it.
+    pub(crate) fn parse_as_user(
+        assume: impl FnOnce(&str) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Self> {
+        // Not Self::command, which is the inherent method below.
+        let matches = <Self as CommandFactory>::command().get_matches();
+        let build = || Self::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+        let cli = build();
+        let Some(user) = cli.user.as_deref() else {
+            return Ok(cli);
+        };
+        assume(user)?;
+        Ok(build())
+    }
+
     pub(crate) fn command(self) -> anyhow::Result<Command> {
         match (self.command, self.launch) {
             (Some(command), None) => Ok(command),
@@ -464,6 +488,24 @@ mod tests {
             };
             assert_eq!(launch.detach, detach, "{args:?}");
             assert_eq!(launch.argv, ["srv", "-d"], "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_user_option_is_global_but_stays_with_the_program_after_its_name() {
+        for (args, user) in [
+            (&["sbl", "-u", "ada", "demo"][..], Some("ada")),
+            (&["sbl", "demo", "--user", "ada"], Some("ada")),
+            (&["sbl", "-u", "1000", "launch", "demo"], Some("1000")),
+            (
+                &["sbl", "profile", "check", "demo", "-u", "ada"],
+                Some("ada"),
+            ),
+            (&["sbl", "demo", "sort", "-u", "file"], None),
+            (&["sbl", "-u", "ada", "demo", "sort", "-u"], Some("ada")),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert_eq!(cli.user.as_deref(), user, "{args:?}");
         }
     }
 

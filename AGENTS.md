@@ -17,7 +17,7 @@ cargo test
 
 ## Repository map
 
-- `src/cli/types.rs`: clap definitions. `Launch` is the default command.
+- `src/cli/types.rs`: clap definitions. `Launch` is the default command. `Cli::parse_as_user` applies `--user` before the arguments read the environment.
 - `src/command/launch/`: launching a sandbox.
   - `profile/`: user-facing profile YAML (`$XDG_CONFIG_HOME/sable/profile.d/*.yaml`). Deserialization and normalization only. `import.rs` merges the partials (`profile.d/partials/*.yaml`) a profile imports into one `Profile`. `guide.md` is the LLM guide `sbl profile llm` prints: update it with any profile field or rule change.
   - `launch_plan.rs`: turns a profile into a `LaunchPlan`, or reloads it on reopen.
@@ -35,7 +35,7 @@ cargo test
   - `mount_table.rs`: resolves both saved mount groups with `launch::entry_step` and renders the plain table.
 - `src/command/profile.rs`: the `sbl profile` subcommands, printing what `launch` reports.
 - `src/command/tui/`: terminal plumbing shared by the browsers (session, suspend, input, tree guides). `tui/tree.rs`: `PathTree`, a path tree with fold state and navigation.
-- `src/utils/`: mounts discovery, Bubblewrap argument builder and session discovery.
+- `src/utils/`: mounts discovery, Bubblewrap argument builder and session discovery. `account.rs` looks up the `--user` account and switches the environment to it.
 - `src/store.rs`: the sandbox store. The only module that knows the sandbox directory layout (`upper/`, `work/`, `.lock`, `.created`, `config.yaml`), shared with the Bash version.
 - `src/changes.rs`, `src/command/{diff,merge}.rs`: change handling. `merge.rs` owns `Merger` (scan, check, recheck, commit), shared by `-y`, the prompt and the browser.
 - `src/command/changes_view/`: the change browser of `diff` and `merge`. `mapping.rs` maps host paths to sandbox paths through the saved overlays, `model.rs` holds the entries and the path filter, `screen.rs` the state and keys, `tui.rs` the drawing and loop, `pager.rs` the diffs through delta or `$PAGER`.
@@ -73,7 +73,7 @@ cargo test
 
 - Sable runs untrusted programs. Treat every mount as security-sensitive: keep the store hidden, keep explicit mounts last, preserve mount order.
 - Build commands with `std::process::Command` arguments, never by concatenating a shell string.
-- Keep `unsafe` out of the codebase. Use `rustix` for system calls.
+- Keep `unsafe` out of the codebase. Use `rustix` for system calls. The one exception is `account::assume`, which changes the environment before any thread starts.
 
 ### Comments and docs
 
