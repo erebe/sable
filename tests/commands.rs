@@ -2481,7 +2481,6 @@ layout:
 
 /// Each show consumes one scripted state, so a test can drive shutdown without sleeps.
 fn fake_systemd(f: &Fixture) {
-    use std::os::unix::fs::PermissionsExt;
     let systemctl = r#"
 case "$*" in
     '--user --no-block stop sbl-demo.service')
@@ -2543,11 +2542,17 @@ test -n "$cleared"
 exit 97"#,
         ),
     ] {
-        let path = f.bin.join(tool);
-        let script = format!("#!/bin/sh\nset -eu\nprintf '%s\\0' \"$@\" >> \"$0.args\"\n{body}\n");
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_tool(f, tool, body);
     }
+}
+
+/// A fake host tool that records its arguments, then runs `body`.
+fn write_tool(f: &Fixture, tool: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = f.bin.join(tool);
+    let script = format!("#!/bin/sh\nset -eu\nprintf '%s\\0' \"$@\" >> \"$0.args\"\n{body}\n");
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// A sandbox that reopens without discovery, so no Bubblewrap or OverlayFS is needed.
