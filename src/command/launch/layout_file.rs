@@ -25,6 +25,7 @@ const LEGEND: &str = "\
 # dev-bind  host device nodes.
 # ro-bind   the source, read-only. ro-bind? is skipped if the source is missing.
 # tmpfs     empty memory filesystem. Its content is lost when the sandbox stops.
+# private   isolated runtime storage, discarded when the sandbox stops.
 # file      copy of the source made at launch, stored by the mount below it.
 # dir       directory created in the mount below it.
 # symlink   symbolic link. The source column is its target.
@@ -101,6 +102,7 @@ fn lines_of(step: &Step) -> Vec<Line> {
             Line::new("dev", Path::new("/dev"), None),
         ],
         Step::Tmpfs { path, .. } => vec![Line::new("tmpfs", path, None)],
+        Step::PrivateRuntime { path, .. } => vec![Line::new("private", path, None)],
         Step::Bind { kind, src, dst } => {
             let kind = match kind {
                 Bind::ReadWrite => "bind",
@@ -110,7 +112,7 @@ fn lines_of(step: &Step) -> Vec<Line> {
             };
             vec![Line::new(kind, dst, Some(src))]
         }
-        Step::Dir(path) => vec![Line::new("dir", path, None)],
+        Step::Dir { path, .. } => vec![Line::new("dir", path, None)],
         Step::Symlink { target, link } => vec![Line::new("symlink", link, Some(target))],
         Step::CopyFile { src, dst, .. } => vec![Line::new("file", dst, Some(src))],
         Step::Overlay { src, dst } => vec![Line::new("overlay", dst, Some(src))],
@@ -135,7 +137,10 @@ mod tests {
                 path: "/tmp".into(),
                 mode: None,
             },
-            Step::Dir("/home".into()),
+            Step::Dir {
+                path: "/home".into(),
+                mode: None,
+            },
             Step::Bind {
                 kind: Bind::ReadWrite,
                 src: "/home/ada/.cargo".into(),

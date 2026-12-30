@@ -1,7 +1,7 @@
 //! Hand a prepared sandbox to systemd. Only the worker runs Bubblewrap.
 
 use super::{inherited_env, launch_plan::LaunchPlan, run};
-use crate::{cli::Launch, command::systemd_service, store::Store};
+use crate::{cli::Launch, command::systemd_service, store::Store, utils::account::RuntimeOwner};
 use anyhow::{Context, Result, ensure};
 use std::{env, ffi::OsString, fmt::Write, os::unix::ffi::OsStringExt, path::Path};
 
@@ -14,7 +14,7 @@ pub(in crate::command) fn start(store: &Store, args: Launch) -> Result<()> {
         "--detach needs a program: name one after the sandbox, or set exec in its profile"
     );
     let program = env::current_exe().context("locating the sbl executable")?;
-    let argv = service_args(store.root(), &args.name, args.argv);
+    let argv = service_args(store.root(), &args.name, args.runtime_owner, args.argv);
     // The worker must take its own lock; it will refuse a concurrent merge or launch.
     drop(sandbox);
     let variables = inherited_env::select(env::vars_os(), &plan.inherit_env);
@@ -37,13 +37,21 @@ pub(in crate::command) fn worker(store: Store, mut args: Launch) -> Result<()> {
     run::run(store, args, sandbox, plan)
 }
 
-fn service_args(store_root: &Path, name: &str, program: Vec<OsString>) -> Vec<OsString> {
+fn service_args(
+    store_root: &Path,
+    name: &str,
+    owner: Option<RuntimeOwner>,
+    program: Vec<OsString>,
+) -> Vec<OsString> {
     let mut argv = vec![
         "--sandbox-root".into(),
         store_root.into(),
         "__worker".into(),
-        name.into(),
     ];
+    if let Some(RuntimeOwner { uid, gid }) = owner {
+        argv.push(format!("--runtime-owner={uid}:{gid}").into());
+    }
+    argv.push(name.into());
     if !program.is_empty() {
         // Do not parse a program named like a subcommand or option as one.
         argv.push("--".into());
@@ -91,7 +99,7 @@ mod tests {
     fn service_reopens_the_sandbox_with_the_same_program() {
         let root = Path::new("/store");
         assert_eq!(
-            service_args(root, "demo", vec!["rm".into(), "-p".into()]),
+            service_args(root, "demo", None, vec!["rm".into(), "-p".into()]),
             [
                 "--sandbox-root",
                 "/store",
@@ -103,7 +111,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            service_args(root, "demo", Vec::new()),
+            service_args(root, "demo", None, Vec::new()),
             ["--sandbox-root", "/store", "__worker", "demo"]
         );
     }

@@ -1,5 +1,6 @@
 //! Sandbox management commands and the default launch syntax.
 
+use crate::utils::account::RuntimeOwner;
 use clap::{
     Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
     builder::{OsStringValueParser, PathBufValueParser, TypedValueParser},
@@ -54,7 +55,8 @@ pub(crate) struct Cli {
     /// As root, use the home, profiles, shell and runtime directory of this user
     ///
     /// Takes a name or a uid. Unlike 'sudo -u', it does not switch user: sbl, the
-    /// program and the hooks still run as root, and the files they create belong to root.
+    /// program and hooks still run as root. The private runtime directory belongs
+    /// to the selected user so desktop programs can run as that user.
     #[arg(short, long, global = true, value_name = "USER")]
     user: Option<String>,
     #[command(subcommand)]
@@ -68,17 +70,21 @@ impl Cli {
     /// switch the environment to that user first: building the arguments reads the home,
     /// XDG directories, shell and runtime directory from it.
     pub(crate) fn parse_as_user(
-        assume: impl FnOnce(&str) -> anyhow::Result<()>,
+        assume: impl FnOnce(&str) -> anyhow::Result<RuntimeOwner>,
     ) -> anyhow::Result<Self> {
         // Not Self::command, which is the inherent method below.
         let matches = <Self as CommandFactory>::command().get_matches();
-        let build = || Self::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
-        let cli = build();
-        let Some(user) = cli.user.as_deref() else {
-            return Ok(cli);
-        };
-        assume(user)?;
-        Ok(build())
+        let owner = matches
+            .get_one::<String>("user")
+            .map(|user| assume(user))
+            .transpose()?;
+        let mut cli = Self::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+        if let Some(Command::Launch(launch)) = &mut cli.command {
+            launch.runtime_owner = owner;
+        } else if let Some(launch) = &mut cli.launch {
+            launch.runtime_owner = owner;
+        }
+        Ok(cli)
     }
 
     pub(crate) fn command(self) -> anyhow::Result<Command> {
@@ -106,7 +112,13 @@ pub(crate) enum Command {
     Launch(Launch),
     /// Reopen a prepared sandbox inside its own systemd service.
     #[command(name = "__worker", hide = true)]
-    Worker(Launch),
+    Worker {
+        /// The account resolved by the launcher, not a change of credentials.
+        #[arg(long)]
+        runtime_owner: Option<RuntimeOwner>,
+        #[command(flatten)]
+        launch: Launch,
+    },
     /// List named sandboxes, and start, stop, restart or delete them in a table
     ///
     /// The table shows foreground launches as running, background launches as detached,
@@ -355,6 +367,8 @@ pub(crate) struct ChangeSelection {
 
 #[derive(Debug, Args)]
 pub(crate) struct Launch {
+    #[arg(skip)]
+    pub runtime_owner: Option<RuntimeOwner>,
     /// Name of the sandbox to create or reopen
     #[arg(value_parser = name)]
     pub name: String,

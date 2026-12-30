@@ -26,7 +26,13 @@ pub(crate) fn run(cli: Cli) -> Result<()> {
     let store = Store::new(&cli.sandbox_root)?;
     match cli.command()? {
         Command::Launch(args) => launch::start(&store, args),
-        Command::Worker(args) => launch::worker(store, args),
+        Command::Worker {
+            runtime_owner,
+            mut launch,
+        } => {
+            launch.runtime_owner = runtime_owner;
+            launch::worker(store, launch)
+        }
         Command::List { plain } => list::run(&store, plain),
         Command::Remove { name, force } => remove::run(&store, name, force),
         Command::Layout(command) => layout::run(&store, command),

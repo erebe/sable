@@ -91,6 +91,8 @@ sudo sbl -u "$USER" profile check demo   # the profile that launch would get
 | `XDG_RUNTIME_DIR` | `/run/user/UID`, or unset if the user has no such directory |
 | `XDG_CONFIG_HOME` and the other XDG directories | Unchanged. If unset, as is usual under `sudo`, they default to directories in the user's home |
 
+If the user has a runtime directory, Sable creates `/run/user` inside the sandbox as `root:root` with mode `0711`. The private `/run/user/UID` belongs to the selected user and their primary group, with mode `0700`. A program you start as that user inside the sandbox can reach the Wayland socket without a manual `chmod` or `chown`. With `dbus.enabled: true`, Sable binds the existing host runtime directory instead and leaves its permissions alone.
+
 Every other variable, including `PATH`, stays as `sudo` passed it. `sudo` usually drops `SANDBOX_ROOT`, `WAYLAND_DISPLAY` and `SSH_AUTH_SOCK`: use `--sandbox-root`, or keep them with `sudo --preserve-env=SANDBOX_ROOT,WAYLAND_DISPLAY`.
 
 Unlike `sudo -u`, `sbl -u` does not switch user, so it needs root and everything still runs as root:

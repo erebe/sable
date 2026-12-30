@@ -3302,4 +3302,124 @@ fn a_launch_as_root_passes_the_selected_users_environment_to_the_service() {
     }
     assert!(!args.contains(&"--setenv=XDG_RUNTIME_DIR".into()));
     assert!(args.contains(&"--system".into()), "{args:?}");
+    assert!(args.contains(&"--runtime-owner=4294000:4294000".into()));
+}
+
+/// Start the real worker in a namespace with a disposable /run. The test never
+/// needs access to a host login session or a running system manager.
+fn runtime_launch(f: &Fixture, uid: u32, gid: u32) -> Command {
+    populate_saved(f, None);
+    fs::rename(f.bin.join("systemctl"), f.bin.join("systemctl-user")).unwrap();
+    write_tool(f, "systemctl", "shift\nexec \"$0-user\" --user \"$@\"");
+    write_tool(
+        f,
+        "getent",
+        &format!("echo 'ada:x:{uid}:{gid}::/home/ada:/bin/sh'"),
+    );
+    write_tool(
+        f,
+        "systemd-run",
+        r#"
+        while test "$1" != --; do shift; done
+        shift
+        echo 'worker worker' > "${0%/*}/systemctl-user.states"
+        export INVOCATION_ID=11111111111111111111111111111111
+        exec "$@"
+    "#,
+    );
+    let mut cmd = Command::new("unshare");
+    cmd.args([
+        "--map-root-user",
+        "--mount",
+        "sh",
+        "-ec",
+        r#"
+        mount -t tmpfs tmpfs /run
+        umask 077
+        mkdir -p "$1"
+        touch "$1/wayland-1" "$1/host-only"
+        shift
+        exec "$@"
+    "#,
+        "sh",
+    ])
+    .arg(format!("/run/user/{uid}"));
+    for (key, value) in f.command().get_envs() {
+        cmd.env(key, value.unwrap());
+    }
+    cmd
+}
+
+#[test]
+#[ignore = "requires user and mount namespaces and Bubblewrap"]
+fn the_selected_users_runtime_is_private_and_traversable_on_every_launch() {
+    let f = Fixture::new();
+    // The namespace maps just one uid. Exercise real mounts and modes with uid 0.
+    let mut cmd = runtime_launch(&f, 0, 0);
+    fs::remove_file(f.bin.join("bwrap")).unwrap();
+    let mut config = String::from("mounts:\n  entries:\n");
+    for dir in ["/usr", "/bin", "/lib", "/lib64"] {
+        if std::path::Path::new(dir).is_dir() {
+            config.push_str(&format!(
+                "    - path: {dir}\n      kind: {{ReadOnlyBind: {{src: {dir}}}}}\n"
+            ));
+        }
+    }
+    config.push_str("  excluded_roots: []\nprofile: {entries: [], excluded_roots: [/sys]}\nno_net: false\ndbus: {enabled: false}\nenv: {}\nch_dir: /\n");
+    fs::write(f.store.join("demo/config.yaml"), config).unwrap();
+    let output = cmd
+        .args([
+            "sh",
+            "-ec",
+            r#"
+        for launch in first second; do
+            rm -f "$1/systemctl-user.states"
+            "$SBL_TEST_EXE" -u ada demo /bin/sh -ec '
+                stat -c "%u:%g %a" /run/user "$XDG_RUNTIME_DIR"
+                test -e "$XDG_RUNTIME_DIR/wayland-1"
+                test ! -e "$XDG_RUNTIME_DIR/host-only"
+                test ! -e "$XDG_RUNTIME_DIR/private"
+                touch "$XDG_RUNTIME_DIR/private"
+            '
+            test ! -e /run/user/0/private
+            test -e /run/user/0/host-only
+            test -z "$(find /run -name "sbl-runtime-*")"
+        done
+    "#,
+            "sh",
+        ])
+        .arg(&f.bin)
+        .output()
+        .unwrap();
+    assert_eq!(success(output), "0:0 711\n0:0 700\n".repeat(2));
+}
+
+#[test]
+#[ignore = "requires user and mount namespaces and fakeroot"]
+fn the_worker_assigns_the_private_runtime_to_the_selected_uid_and_primary_gid() {
+    let f = Fixture::new();
+    let mut cmd = runtime_launch(&f, 1234, 5678);
+    write_tool(
+        &f,
+        "bwrap",
+        r#"
+        while test "$1" != --bind || test "$3" != /run/user/1234; do shift; done
+        stat -c '%u:%g %a' "${2%/*}" "$2" /run/user/1234
+        exit 97
+    "#,
+    );
+    let output = cmd
+        .env("FAKEROOTDONTTRYCHOWN", "1")
+        .args([
+            "fakeroot",
+            "sh",
+            "-ec",
+            r#"
+        "$SBL_TEST_EXE" launch -u ada demo true || test $? = 97
+        test -z "$(find /run -name 'sbl-runtime-*')"
+    "#,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(success(output), "0:0 700\n1234:5678 700\n0:0 700\n");
 }

@@ -14,15 +14,15 @@ pub(super) fn apply_steps(bwrap: &mut Bwrap, sandbox: &Sandbox, steps: Vec<Step>
     Ok(())
 }
 
-/// Only overlays and copied files touch the host: one prepares layers, the other
-/// opens the file to copy.
+/// Keep the prepared runtime directory and open files with the Bubblewrap command.
 fn apply(bwrap: &mut Bwrap, sandbox: &Sandbox, step: Step) -> Result<()> {
     match step {
         Step::SetEnv { key, value } => bwrap.set_env(&key, value),
         Step::ProcAndDev => bwrap.proc_and_dev(),
         Step::Tmpfs { path, mode } => bwrap.tmpfs(&path, mode),
+        Step::PrivateRuntime { path, owner } => bwrap.private_runtime(&path, owner)?,
         Step::Bind { kind, src, dst } => bwrap.bind_to(kind, &src, &dst),
-        Step::Dir(path) => bwrap.dir(&path),
+        Step::Dir { path, mode } => bwrap.dir(&path, mode),
         Step::Symlink { target, link } => bwrap.symlink(&target, &link),
         Step::CopyFile { src, dst, mode } => bwrap.copy_file(&src, &dst, mode)?,
         Step::Overlay { src, dst } => {

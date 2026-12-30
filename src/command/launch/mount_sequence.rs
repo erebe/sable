@@ -19,6 +19,7 @@ use super::{
     step::{Step, entry_step},
 };
 use crate::utils::{
+    account::{RUNTIME_DIRS, RuntimeOwner},
     bwrap::Bind,
     dns_resolver, gpu,
     mounts::{Entry, EntryKind, Layout},
@@ -32,6 +33,8 @@ pub(super) struct HostSession {
     pub env: Vec<(String, OsString)>,
     /// Runtime sockets, and SSH client drop-ins when the sandbox root is the host's.
     pub layout: Layout,
+    /// The account explicitly selected for this launch, never inferred from the environment.
+    pub runtime_owner: Option<RuntimeOwner>,
     /// GPU device nodes, missing from Bubblewrap's private /dev.
     pub gpu: Option<PathBuf>,
     /// The systemd-resolved runtime directory, hidden by the private /run.
@@ -45,6 +48,7 @@ pub(super) struct HostSession {
 impl HostSession {
     pub(super) fn probe(
         runtime_dir: Option<PathBuf>,
+        runtime_owner: Option<RuntimeOwner>,
         plan: &LaunchPlan,
         store_root: &Path,
     ) -> Result<Self> {
@@ -61,6 +65,7 @@ impl HostSession {
         Ok(Self {
             env: inherited_env::select(env::vars_os(), &plan.inherit_env),
             layout,
+            runtime_owner,
             gpu: gpu::discover(),
             dns: dns_resolver::discover(),
             subids: subids::discover(&plan.root),
@@ -138,17 +143,7 @@ pub(super) fn assemble(
         steps.push(Step::read_only("/sys"));
     }
     push_layout(&mut steps, &plan.mounts.entries, &plan.root)?;
-    // Session discovery must not restore paths hidden by the profile.
-    let session_entries: Vec<_> = session
-        .layout
-        .entries
-        .iter()
-        .filter(|e| !hidden(&e.path))
-        .collect();
-    for entry in &session_entries {
-        ensure_hides_nothing_below(entry, &plan.extra.excluded_roots)?;
-    }
-    push_layout(&mut steps, session_entries, Path::new("/"))?;
+    push_session(&mut steps, session, &plan.extra)?;
     // Bubblewrap's private /dev lacks GPU nodes. Device binds allow hardware rendering.
     if let Some(path) = session.gpu.as_deref().filter(|path| !hidden(path)) {
         steps.push(Step::bind(Bind::Device, path, path));
@@ -203,6 +198,38 @@ pub(super) fn assemble(
         );
     }
     Ok(steps)
+}
+
+/// Only the selected account's visible session mount gets special permissions.
+/// Keep explicit profile mounts independent, even when they target the same path.
+fn push_session(steps: &mut Vec<Step>, session: &HostSession, extra: &Layout) -> Result<()> {
+    let runtime = session
+        .runtime_owner
+        .map(|owner| (Path::new(RUNTIME_DIRS).join(owner.uid.to_string()), owner));
+    for entry in &session.layout.entries {
+        if extra.excludes(&entry.path) {
+            continue;
+        }
+        ensure_hides_nothing_below(entry, &extra.excluded_roots)?;
+        if let Some((path, owner)) = &runtime
+            && entry.path == *path
+        {
+            // Otherwise bwrap creates /run/user as root-only, even for a shared bus.
+            steps.push(Step::Dir {
+                path: RUNTIME_DIRS.into(),
+                mode: Some(0o711),
+            });
+            if matches!(entry.kind, EntryKind::Tmpfs { .. }) {
+                steps.push(Step::PrivateRuntime {
+                    path: path.clone(),
+                    owner: *owner,
+                });
+                continue;
+            }
+        }
+        steps.push(entry_step(entry, Path::new("/"))?);
+    }
+    Ok(())
 }
 
 /// A session entry can share a whole host directory, such as the runtime
@@ -297,6 +324,7 @@ mod tests {
     fn session(entries: Vec<Entry>) -> HostSession {
         HostSession {
             env: Vec::new(),
+            runtime_owner: None,
             layout: Layout {
                 entries,
                 excluded_roots: Vec::new(),
@@ -327,7 +355,9 @@ mod tests {
         steps
             .iter()
             .filter_map(|step| match step {
-                Step::Tmpfs { path, .. } | Step::Dir(path) => Some(path),
+                Step::Tmpfs { path, .. }
+                | Step::PrivateRuntime { path, .. }
+                | Step::Dir { path, .. } => Some(path),
                 Step::Bind { dst, .. }
                 | Step::CopyFile { dst, .. }
                 | Step::Overlay { dst, .. }
@@ -389,7 +419,10 @@ mod tests {
                 tmpfs("/tmp", None),
                 tmpfs("/run", None),
                 Step::read_only("/sys"),
-                Step::Dir("/home".into()),
+                Step::Dir {
+                    path: "/home".into(),
+                    mode: None
+                },
                 tmpfs("/run/user/1000", Some(0o700)),
                 Step::bind(Bind::Device, Path::new("/dev/dri"), Path::new("/dev/dri")),
                 Step::read_only("/run/systemd/resolve"),
@@ -522,6 +555,72 @@ mod tests {
             );
         }
         assert!(mounted.contains(&Path::new("/run/media")));
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_visible_matching_runtime_gets_the_selected_owner_before_socket_binds() -> Result<()> {
+        let owner = RuntimeOwner {
+            uid: 1000,
+            gid: 1001,
+        };
+        let path = PathBuf::from("/run/user/1000");
+        let socket = "/run/user/1000/wayland-1";
+        let mut host = session(vec![]);
+        host.runtime_owner = Some(owner);
+        let mut steps = Vec::new();
+        push_session(&mut steps, &host, &Layout::default())?;
+        assert!(steps.is_empty());
+        host.layout.entries = vec![
+            entry("/run/user/1000", EntryKind::Tmpfs { mode: Some(0o700) }),
+            entry(socket, EntryKind::OptionalReadOnlyBind),
+        ];
+        let hidden = Layout {
+            excluded_roots: vec![path.clone()],
+            ..Layout::default()
+        };
+        push_session(&mut steps, &host, &hidden)?;
+        assert!(steps.is_empty());
+        push_session(&mut steps, &host, &Layout::default())?;
+        let parent = Step::Dir {
+            path: "/run/user".into(),
+            mode: Some(0o711),
+        };
+        assert_eq!(
+            steps,
+            [
+                parent.clone(),
+                Step::PrivateRuntime {
+                    path: path.clone(),
+                    owner
+                },
+                Step::bind(Bind::TryReadOnly, Path::new(socket), Path::new(socket)),
+            ]
+        );
+        let layout = layout_file::render("demo", &[], &steps);
+        assert!(
+            layout
+                .lines()
+                .any(|line| line.split_whitespace().eq(["private", "/run/user/1000"]))
+        );
+        steps.clear();
+        host.runtime_owner = Some(RuntimeOwner { uid: 1002, ..owner });
+        push_session(&mut steps, &host, &Layout::default())?;
+        assert!(matches!(
+            steps[0],
+            Step::Tmpfs {
+                mode: Some(0o700),
+                ..
+            }
+        ));
+        steps.clear();
+        host.runtime_owner = Some(owner);
+        host.layout.entries = vec![entry(
+            "/run/user/1000",
+            EntryKind::Bind { src: path.clone() },
+        )];
+        push_session(&mut steps, &host, &Layout::default())?;
+        assert_eq!(steps, [parent, Step::bind(Bind::ReadWrite, &path, &path)]);
         Ok(())
     }
 

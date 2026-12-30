@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::utils::{
+    account::RuntimeOwner,
     bwrap::Bind,
     mounts::{Entry, EntryKind},
 };
@@ -15,7 +16,7 @@ use crate::utils::{
 pub(super) const MAX_COPIED_FILE_SIZE: u64 = 1024 * 1024;
 
 /// One Bubblewrap operation, in the order it must be applied. Host paths are
-/// resolved; the adapter only prepares overlay layers and opens copied files.
+/// resolved; the adapter prepares layers, private runtime storage and copied files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::command) enum Step {
     SetEnv {
@@ -27,12 +28,20 @@ pub(in crate::command) enum Step {
         path: PathBuf,
         mode: Option<u32>,
     },
+    /// Per-launch storage for the selected user, not their live host directory.
+    PrivateRuntime {
+        path: PathBuf,
+        owner: RuntimeOwner,
+    },
     Bind {
         kind: Bind,
         src: PathBuf,
         dst: PathBuf,
     },
-    Dir(PathBuf),
+    Dir {
+        path: PathBuf,
+        mode: Option<u32>,
+    },
     Symlink {
         target: PathBuf,
         link: PathBuf,
@@ -105,7 +114,10 @@ pub(in crate::command) fn entry_step(Entry { path, kind }: &Entry, root: &Path) 
             Step::bind(Bind::ReadOnly, &source()?, path)
         }
         EntryKind::OptionalReadOnlyBind => Step::bind(Bind::TryReadOnly, &source()?, path),
-        EntryKind::ParentDirectory => Step::Dir(path.clone()),
+        EntryKind::ParentDirectory => Step::Dir {
+            path: path.clone(),
+            mode: None,
+        },
         EntryKind::Directory { overlayable: true } => Step::Overlay {
             src: source()?,
             dst: path.clone(),

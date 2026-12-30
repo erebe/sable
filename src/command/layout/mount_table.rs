@@ -85,7 +85,7 @@ impl<'a> Row<'a> {
             } => (Kind::OptionalRoBind, Some(src)),
             Step::CopyFile { src, .. } => (Kind::File, Some(src)),
             Step::Symlink { target, .. } => (Kind::Symlink, Some(target)),
-            Step::Dir(_) => (Kind::Directory, None),
+            Step::Dir { .. } => (Kind::Directory, None),
             _ => bail!("unexpected saved mount at {}", entry.path.display()),
         };
         Ok(Self {

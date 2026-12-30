@@ -15,15 +15,41 @@ use std::{
 };
 
 /// Where systemd-logind creates each user's runtime directory.
-const RUNTIME_DIRS: &str = "/run/user";
+pub(crate) const RUNTIME_DIRS: &str = "/run/user";
 /// passwd(5): the shell of an account whose shell field is empty.
 const DEFAULT_SHELL: &str = "/bin/sh";
+
+/// Ownership for the private runtime directory, not process credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RuntimeOwner {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+impl RuntimeOwner {
+    /// Reject the sentinel that chown interprets as leaving an ID unchanged.
+    fn parse(uid: &str, gid: &str) -> Result<Self> {
+        let uid = uid.parse().context("reading the uid")?;
+        let gid = gid.parse().context("reading the gid")?;
+        ensure!(uid != u32::MAX && gid != u32::MAX, "invalid runtime owner");
+        Ok(Self { uid, gid })
+    }
+}
+
+impl std::str::FromStr for RuntimeOwner {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let (uid, gid) = value.split_once(':').context("expected uid:gid")?;
+        Self::parse(uid, gid)
+    }
+}
 
 /// The fields of a passwd entry that describe a user's session.
 #[derive(Debug, PartialEq, Eq)]
 struct Account {
     name: OsString,
-    uid: u32,
+    owner: RuntimeOwner,
     home: PathBuf,
     shell: OsString,
 }
@@ -35,12 +61,13 @@ type Change = (&'static str, Option<OsString>);
 /// directory of `user`, a name or a uid. The uid of the process does not change.
 ///
 /// Call it only while the process has a single thread.
-pub(crate) fn assume(user: &str) -> Result<()> {
+pub(crate) fn assume(user: &str) -> Result<RuntimeOwner> {
     ensure!(
         getuid().is_root(),
         "--user needs root: it selects whose home and profiles to use, for example 'sudo sbl --user {user} ...'"
     );
     let account = lookup(user)?;
+    let owner = account.owner;
     for (key, value) in changes(account, Path::new(RUNTIME_DIRS)) {
         // SAFETY: the caller guarantees that no other thread exists, so none can
         // read or write the environment during these calls.
@@ -51,7 +78,7 @@ pub(crate) fn assume(user: &str) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(owner)
 }
 
 /// Ask `getent`, which also knows the accounts that are not in `/etc/passwd`.
@@ -69,11 +96,11 @@ fn lookup(user: &str) -> Result<Account> {
 }
 
 /// Parse a passwd entry, `NAME:PASSWORD:UID:GID:COMMENT:HOME:SHELL`. The comment and
-/// the paths may hold any byte, so only the uid is read as text.
+/// the paths may hold any byte, so only the numeric IDs are read as text.
 fn parse(entry: &[u8]) -> Result<Account> {
     let entry = entry.strip_suffix(b"\n").unwrap_or(entry);
     let fields: Vec<&[u8]> = entry.split(|byte| *byte == b':').collect();
-    let &[name, _password, uid, _gid, _comment, home, shell] = fields.as_slice() else {
+    let &[name, _password, uid, gid, _comment, home, shell] = fields.as_slice() else {
         bail!("expected 7 passwd fields, found {}", fields.len());
     };
     let text = |field: &[u8]| OsString::from_vec(field.to_vec());
@@ -84,10 +111,7 @@ fn parse(entry: &[u8]) -> Result<Account> {
     );
     Ok(Account {
         name: text(name),
-        uid: str::from_utf8(uid)
-            .context("reading the uid")?
-            .parse()
-            .context("reading the uid")?,
+        owner: RuntimeOwner::parse(str::from_utf8(uid)?, str::from_utf8(gid)?)?,
         home,
         shell: if shell.is_empty() {
             DEFAULT_SHELL.into()
@@ -101,7 +125,7 @@ fn parse(entry: &[u8]) -> Result<Account> {
 /// unset, they default to directories below the new `HOME`.
 fn changes(account: Account, runtime_dirs: &Path) -> [Change; 5] {
     // The user may have no session. The caller's own directory would be wrong then.
-    let runtime = runtime_dirs.join(account.uid.to_string());
+    let runtime = runtime_dirs.join(account.owner.uid.to_string());
     [
         ("HOME", Some(account.home.into())),
         ("USER", Some(account.name.clone())),
@@ -121,7 +145,10 @@ mod tests {
     fn ada() -> Account {
         Account {
             name: "ada".into(),
-            uid: 1000,
+            owner: RuntimeOwner {
+                uid: 1000,
+                gid: 1001,
+            },
             home: "/home/ada".into(),
             shell: "/usr/bin/fish".into(),
         }
@@ -143,6 +170,7 @@ mod tests {
             "ada:x:1000:1001::/home/ada",
             "ada:x:1000:1001::/home/ada:/bin/sh:extra",
             "ada:x:one:1001::/home/ada:/bin/sh",
+            "ada:x:1000:bad::/home/ada:/bin/sh",
             "ada:x:-1:1001::/home/ada:/bin/sh",
             "ada:x:1000:1001::home/ada:/bin/sh",
             "ada:x:1000:1001:::/bin/sh",

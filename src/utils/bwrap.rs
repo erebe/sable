@@ -10,17 +10,20 @@ use rustix::{
 use serde::Deserialize;
 use std::{
     ffi::{OsStr, OsString},
-    fs::File,
+    fs::{DirBuilder, File, Permissions},
     io::{self, PipeReader, Read, Write},
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd},
-        unix::{fs::FileExt, process::CommandExt},
+        unix::{
+            fs::{DirBuilderExt, FileExt, PermissionsExt, fchown},
+            process::CommandExt,
+        },
     },
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
 };
 
-use super::id_ranges::IdRanges;
+use super::{account::RuntimeOwner, id_ranges::IdRanges};
 use stop_signals::StopSignals;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +38,8 @@ pub(crate) struct Bwrap {
     command: Command,
     // Each --file refers to a live descriptor, not the original filename.
     files: Vec<File>,
+    // Unlike the file descriptors, the directory must survive until the child exits.
+    runtime: Option<tempfile::TempDir>,
 }
 
 impl Bwrap {
@@ -50,6 +55,7 @@ impl Bwrap {
         Self {
             command,
             files: Vec::new(),
+            runtime: None,
         }
     }
 
@@ -95,7 +101,8 @@ impl Bwrap {
         self.command.arg(flag).arg(src).arg(dst);
     }
 
-    pub(crate) fn dir(&mut self, path: &Path) {
+    pub(crate) fn dir(&mut self, path: &Path, mode: Option<u32>) {
+        self.perms(mode);
         self.command.arg("--dir").arg(path);
     }
 
@@ -112,6 +119,29 @@ impl Bwrap {
     pub(crate) fn tmpfs(&mut self, path: &Path, mode: Option<u32>) {
         self.perms(mode);
         self.command.arg("--tmpfs").arg(path);
+    }
+
+    /// Bubblewrap can set a tmpfs mode but not its owner. Bind a fresh directory
+    /// under a root-only parent so the host user cannot enter it via the host path.
+    pub(crate) fn private_runtime(&mut self, dst: &Path, owner: RuntimeOwner) -> Result<()> {
+        let guard = tempfile::Builder::new()
+            .prefix("sbl-runtime-")
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir_in("/run")
+            .context("creating a private runtime parent in /run")?;
+        let path = guard.path().join("runtime");
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .context("creating the private runtime directory")?;
+        let dir = File::open(&path).context("opening the private runtime directory")?;
+        dir.set_permissions(Permissions::from_mode(0o700))
+            .context("setting private runtime permissions")?;
+        fchown(dir, Some(owner.uid), Some(owner.gid))
+            .context("setting the private runtime owner")?;
+        self.bind_to(Bind::ReadWrite, &path, dst);
+        self.runtime = Some(guard);
+        Ok(())
     }
 
     pub(crate) fn proc_and_dev(&mut self) {
