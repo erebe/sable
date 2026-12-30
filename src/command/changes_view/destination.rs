@@ -1,29 +1,30 @@
-//! Host directory selection and copy preview for the change browser's `M` action.
+//! Edit the Host field of the merge dialog without changing the source selection.
 
 use crate::{
     cli::absolute_path,
     command::{
-        merge::copy::{CopyFile, CopyPreview, CopyTo},
-        tui::{self, folders::Folders},
+        merge::copy::{CopyFile, CopyTo},
+        tui::folders::Folders,
     },
     utils::display::one_line,
 };
-use ratatui::{Frame, crossterm::event::KeyCode, style::Stylize, text::Line};
+use ratatui::{crossterm::event::KeyCode, style::Stylize, text::Line};
 use std::path::{Path, PathBuf};
 
 /// Only the directory is editable. File names are kept as Unix paths, never
 /// reconstructed from the labels shown in the tree.
 pub(super) struct Picker {
-    files: Vec<CopyFile>,
-    text: String,
+    pub sandbox: Option<PathBuf>,
+    pub files: Vec<CopyFile>,
+    pub text: String,
     // Keep an unrepresentable default intact until the user actually edits it.
     original: Option<PathBuf>,
     folders: Folders,
-    error: Option<&'static str>,
+    pub error: Option<String>,
 }
 
 impl Picker {
-    pub(super) fn new(directory: &Path, files: Vec<CopyFile>) -> Self {
+    pub(super) fn new(directory: &Path, files: Vec<CopyFile>, sandbox: Option<PathBuf>) -> Self {
         let text = one_line(directory);
         let original = (directory != Path::new(&text)).then(|| directory.to_owned());
         let mut folders = Folders::default();
@@ -31,6 +32,7 @@ impl Picker {
             folders.update(Path::new("/"), &text);
         }
         Self {
+            sandbox,
             files,
             text,
             original,
@@ -72,7 +74,7 @@ impl Picker {
                     });
                 }
                 Err(error) => {
-                    self.error = Some(error);
+                    self.error = Some(error.into());
                     return None;
                 }
             },
@@ -100,51 +102,12 @@ impl Picker {
         None
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame) {
-        let mut lines = vec![
-            Line::from(format!("Host directory for {} file(s)", self.files.len())),
-            Line::from(vec![self.text.as_str().bold(), "▏".cyan()]),
-        ];
-        if let Some(error) = self.error {
-            lines.push(Line::from(error).red());
-        }
-        lines.extend(self.folders.lines(7));
-        tui::dialog(
-            frame,
-            " Merge to… ".cyan().bold(),
-            lines,
-            " ↑↓ select · Tab complete · ← parent · Home clear · Enter preview · Esc cancel ",
-            [94, 13],
-        );
+    /// Keep a validation error visible until the next edit.
+    pub(super) fn suggestions(&self, height: usize) -> impl Iterator<Item = Line<'_>> {
+        self.error
+            .as_deref()
+            .map(|message| Line::from(message).red())
+            .into_iter()
+            .chain(self.folders.lines(height))
     }
-}
-
-/// List the relative names that will be written, including every overwrite.
-pub(super) fn preview(frame: &mut Frame, copy: &CopyPreview, first: usize, force: bool) {
-    let files = &copy.request.files;
-    let mut lines = vec![
-        Line::from(vec![
-            "Host  ".cyan().bold(),
-            one_line(&copy.request.directory).into(),
-        ]),
-        Line::from(format!(
-            "{} file(s) · {} overwrite(s) · deletions skipped",
-            files.len(),
-            copy.overwrites.len()
-        )),
-    ];
-    for file in files.iter().skip(first).take(10) {
-        let path = one_line(&file.relative);
-        lines.push(if copy.overwrites.contains(&file.relative) {
-            Line::from(format!("overwrite  {path}")).yellow()
-        } else {
-            Line::from(format!("      add  {path}"))
-        });
-    }
-    let keys = if !force && !copy.overwrites.is_empty() {
-        " ↑↓ scroll · F overwrite and copy · Esc cancel "
-    } else {
-        " ↑↓ scroll · y copy · Esc cancel "
-    };
-    tui::dialog(frame, " Merge to… ".yellow().bold(), lines, keys, [96, 16]);
 }

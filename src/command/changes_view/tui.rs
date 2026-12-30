@@ -1,7 +1,8 @@
 //! Draw the change tree and run the browser's steps until the user quits.
 
 use super::{
-    destination, load,
+    destination::Picker,
+    load,
     model::{Entry, PathMode},
     pager,
     screen::{Dialog, Locations, Screen, Step},
@@ -9,7 +10,7 @@ use super::{
 use crate::{
     changes::Op,
     command::{
-        merge::{Merger, Pending},
+        merge::{Merger, Pending, copy::CopyPreview},
         tui::{
             self, Input, Status,
             tree::{Node, PathTree},
@@ -68,13 +69,25 @@ pub(super) fn run(
                     screen.status = Some(Status::error(&error));
                 }
             }
-            Step::PreviewCopy(request) => {
-                match with_merger(store, &screen.name, screen.lock, |merger| {
-                    merger.preview_copy(&screen.scope, request)
-                }) {
-                    Ok(preview) => screen.dialog = Some(Dialog::Copy { preview, first: 0 }),
-                    Err(error) => screen.status = Some(Status::error(&error)),
-                }
+            Step::PreviewCopy(request, sandbox) => {
+                let result = with_merger(store, &screen.name, screen.lock, |merger| {
+                    merger.check_copy(&screen.scope, &request)
+                });
+                screen.dialog = Some(match result {
+                    Ok(overwrites) => Dialog::Copy {
+                        sandbox,
+                        preview: CopyPreview {
+                            request,
+                            overwrites,
+                        },
+                        first: 0,
+                    },
+                    Err(error) => {
+                        let mut picker = Picker::new(&request.directory, request.files, sandbox);
+                        picker.error = Some(format!("{error:#}"));
+                        Dialog::Destination(picker)
+                    }
+                });
             }
             Step::Copy(preview) => {
                 let result = with_merger(store, &screen.name, screen.lock, |merger| {
@@ -180,17 +193,58 @@ pub(super) fn draw(frame: &mut Frame, screen: &Screen, table: &mut TableState) -
         table.select(Some(tree.selected()));
         frame.render_stateful_widget(widget, body, table);
     }
-    match &screen.dialog {
-        Some(Dialog::Destination(picker)) => picker.draw(frame),
-        Some(Dialog::Copy { preview, first }) => {
-            destination::preview(frame, preview, *first, screen.force)
-        }
-        Some(Dialog::Confirm(pending)) => confirm(frame, screen, pending),
-        Some(Dialog::Conflicts(pending)) => conflicts(frame, screen, pending),
-        Some(Dialog::Overlays(selected)) => overlays(frame, screen, *selected),
-        None => (),
+    if let Some(dialog) = &screen.dialog {
+        draw_dialog(frame, screen, dialog);
     }
     page
+}
+
+/// Draw the active dialog over the tree without changing the selection.
+fn draw_dialog(frame: &mut Frame, screen: &Screen, dialog: &Dialog) {
+    match dialog {
+        Dialog::Destination(picker) => {
+            let host = Line::from(vec![picker.text.as_str().bold(), "▏".cyan()]);
+            let rows = usize::from(frame.area().height.saturating_sub(9)).clamp(1, 7);
+            confirm(
+                frame,
+                screen,
+                merge_paths(host, picker.sandbox.as_deref()),
+                picker.files.iter().map(|file| file.source.op),
+                picker.suggestions(rows),
+                " Enter preview · Esc cancel · ↑↓ select · Tab complete · ← parent · Home clear ",
+            );
+        }
+        Dialog::Copy {
+            sandbox,
+            preview,
+            first,
+        } => {
+            let host = Line::from(one_line(&preview.request.directory));
+            let keys = if !screen.force && !preview.overwrites.is_empty() {
+                " F overwrite and copy · e edit Host · ↑↓ scroll · Esc cancel "
+            } else {
+                " y copy · e edit Host · ↑↓ scroll · Esc cancel "
+            };
+            confirm(
+                frame,
+                screen,
+                merge_paths(host, sandbox.as_deref()),
+                preview.request.files.iter().map(|file| file.source.op),
+                copy_targets(preview, *first),
+                keys,
+            );
+        }
+        Dialog::Confirm(pending) => confirm(
+            frame,
+            screen,
+            pending_paths(screen, pending),
+            pending.changes.iter().map(|change| change.op),
+            [],
+            " y merge · any other key cancels ",
+        ),
+        Dialog::Conflicts(pending) => conflicts(frame, screen, pending),
+        Dialog::Overlays(selected) => overlays(frame, screen, *selected),
+    }
 }
 
 fn title(screen: &Screen, width: u16) -> Line<'_> {
@@ -351,19 +405,23 @@ fn summary(ops: &[Op]) -> String {
         .join(" · ")
 }
 
-/// The host path a merge writes and where the sandbox shows it.
-fn merge_paths(screen: &Screen, pending: &Pending) -> [Line<'static>; 2] {
-    let sandbox = match screen.sandbox_of(&pending.filter) {
-        Some(path) => Span::from(one_line(&path)),
+/// An in-place merge writes back to the overlay source.
+fn pending_paths(screen: &Screen, pending: &Pending) -> [Line<'static>; 2] {
+    merge_paths(
+        one_line(&pending.filter).into(),
+        screen.sandbox_of(&pending.filter).as_deref(),
+    )
+}
+
+/// Editing the target must not change the displayed sandbox source.
+fn merge_paths<'a>(host: Line<'a>, sandbox: Option<&Path>) -> [Line<'a>; 2] {
+    let sandbox = match sandbox {
+        Some(path) => Span::from(one_line(path)),
         None => "— not under one overlay".dark_gray(),
     };
-    [
-        Line::from(vec![
-            "Host     ".cyan().bold(),
-            one_line(&pending.filter).into(),
-        ]),
-        Line::from(vec!["Sandbox  ".cyan().bold(), sandbox]),
-    ]
+    let mut target = Line::from("Host     ".cyan().bold());
+    target.spans.extend(host.spans);
+    [target, Line::from(vec!["Sandbox  ".cyan().bold(), sandbox])]
 }
 
 /// The force and lock settings that apply to the merge being confirmed.
@@ -380,36 +438,48 @@ fn settings(screen: &Screen) -> Line<'static> {
     Line::from(format!("{force} · {lock}")).light_red()
 }
 
-fn confirm(frame: &mut Frame, screen: &Screen, pending: &Pending) {
+/// Both merge actions use the same popup, with inline details for a custom target.
+fn confirm<'a>(
+    frame: &mut Frame,
+    screen: &Screen,
+    paths: [Line<'a>; 2],
+    ops: impl Iterator<Item = Op>,
+    details: impl IntoIterator<Item = Line<'a>>,
+    keys: &str,
+) {
+    let ops: Vec<_> = ops.collect();
     let mut lines = vec![Line::from(format!(
         "Merge {} change(s) into the host?",
-        pending.changes.len()
+        ops.len()
     ))];
-    lines.extend(merge_paths(screen, pending));
-    lines.push(
-        Line::from(summary(
-            &pending
-                .changes
-                .iter()
-                .map(|change| change.op)
-                .collect::<Vec<_>>(),
-        ))
-        .dark_gray(),
-    );
+    lines.extend(paths);
+    lines.push(Line::from(summary(&ops)).dark_gray());
     lines.push(settings(screen));
+    lines.extend(details);
     let height = u16::try_from(lines.len() + 4).unwrap_or(u16::MAX);
-    tui::dialog(
-        frame,
-        " Merge ".yellow().bold(),
-        lines,
-        " y merge · any other key cancels ",
-        [88, height],
-    );
+    tui::dialog(frame, " Merge ".yellow().bold(), lines, keys, [88, height]);
+}
+
+/// Show which files will be overwritten before accepting confirmation.
+fn copy_targets(preview: &CopyPreview, first: usize) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(format!(
+        "{} overwrite(s) · deletions skipped",
+        preview.overwrites.len()
+    ))];
+    for file in preview.request.files.iter().skip(first).take(10) {
+        let path = one_line(&file.relative);
+        lines.push(if preview.overwrites.contains(&file.relative) {
+            Line::from(format!("overwrite  {path}")).yellow()
+        } else {
+            Line::from(format!("      add  {path}"))
+        });
+    }
+    lines
 }
 
 fn conflicts(frame: &mut Frame, screen: &Screen, pending: &Pending) {
     const SHOWN: usize = 8;
-    let mut lines = merge_paths(screen, pending).to_vec();
+    let mut lines = pending_paths(screen, pending).to_vec();
     lines.push(Line::from(format!(
         "{} host path(s) changed since the sandbox was created or last fully merged. \
          Merging {} change(s) overwrites them:",
@@ -530,20 +600,19 @@ mod tests {
 
     #[test]
     fn merge_to_defaults_to_the_sandbox_directory_and_cancels_without_copying() -> Result<()> {
-        use crate::command::merge::copy::CopyPreview;
         let mut screen = screen();
         screen.key(Down, 1);
         screen.key(Down, 1);
         screen.key(Char('M'), 1);
         let text = render(&screen, 100, 18)?;
-        assert!(
-            text.contains("Merge to…") && text.contains("/work/app▏"),
-            "{text}"
-        );
+        assert!(text.contains("Merge 2 change(s) into the host?"), "{text}");
+        assert!(text.contains("Host     /work/app▏"), "{text}");
+        assert!(text.contains("Sandbox  /work/app"), "{text}");
+        assert!(text.contains("force on · lock ignored"), "{text}");
         screen.key(Esc, 1);
         assert!(screen.dialog.is_none());
         screen.key(Char('M'), 1);
-        let Step::PreviewCopy(request) = screen.key(Enter, 1) else {
+        let Step::PreviewCopy(request, sandbox) = screen.key(Enter, 1) else {
             panic!("expected a preview")
         };
         assert_eq!(request.directory, Path::new("/work/app"));
@@ -553,6 +622,7 @@ mod tests {
             [Path::new("a/b/c/new.rs"), Path::new("a/b/c/old.rs")]
         );
         screen.dialog = Some(Dialog::Copy {
+            sandbox,
             preview: CopyPreview {
                 request,
                 overwrites: ["a/b/c/old.rs".into()].into(),
@@ -561,11 +631,63 @@ mod tests {
         });
         let text = render(&screen, 100, 18)?;
         assert!(
-            text.contains("Host  /work/app") && text.contains("overwrite  a/b/c/old.rs"),
+            text.contains("Host     /work/app") && text.contains("overwrite  a/b/c/old.rs"),
             "{text}"
         );
+        assert!(text.contains("Sandbox  /work/app"), "{text}");
+        assert!(
+            text.contains("1 overwrite(s) · deletions skipped"),
+            "{text}"
+        );
+        assert!(text.contains("force on · lock ignored"), "{text}");
         assert!(matches!(screen.key(Esc, 1), Step::Stay));
         assert!(screen.dialog.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn editing_host_keeps_the_sandbox_file_visible_through_confirmation() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let target = tmp.path().join("review");
+        std::fs::create_dir(&target)?;
+        let mut screen = screen();
+        screen.key(Char('F'), 1);
+        screen.key(Char('/'), 1);
+        screen.paste("new.rs");
+        screen.key(Enter, 1);
+        screen.key(Char('M'), 1);
+        screen.key(Home, 1);
+        screen.key(Char('y'), 1);
+        screen.key(Enter, 1);
+        let text = render(&screen, 100, 18)?;
+        assert!(text.contains("expected an absolute path"), "{text}");
+        screen.paste(&format!("{}/rev", tmp.path().display()));
+        let text = render(&screen, 100, 18)?;
+        assert!(text.contains("› review/"), "{text}");
+        screen.key(Tab, 1);
+        let Step::PreviewCopy(request, sandbox) = screen.key(Enter, 1) else {
+            panic!("expected a preview")
+        };
+        assert_eq!(request.directory, target);
+        screen.dialog = Some(Dialog::Copy {
+            sandbox,
+            preview: CopyPreview {
+                request,
+                overwrites: ["new.rs".into()].into(),
+            },
+            first: 0,
+        });
+        let text = render(&screen, 100, 18)?;
+        assert!(text.contains("F overwrite and copy"), "{text}");
+        assert!(text.contains("Sandbox  /work/app/a/b/c/new.rs"), "{text}");
+        screen.key(Char('e'), 1);
+        screen.paste("/tmp/another");
+        let text = render(&screen, 100, 18)?;
+        assert!(text.contains("Host     /tmp/another▏"), "{text}");
+        assert!(text.contains("Sandbox  /work/app/a/b/c/new.rs"), "{text}");
+        assert!(!text.contains("F overwrite and copy"), "{text}");
+        assert!(matches!(screen.key(Char('y'), 1), Step::Stay));
+        assert!(matches!(screen.key(Enter, 1), Step::PreviewCopy(..)));
         Ok(())
     }
 

@@ -452,7 +452,7 @@ fn filtered_deletion_does_not_replace_an_opaque_parent() {
 
 #[test]
 #[ignore = "requires util-linux script and a pseudo-terminal"]
-fn diff_and_merge_offer_the_same_copy_picker_in_a_terminal() -> std::io::Result<()> {
+fn diff_and_merge_offer_an_editable_host_in_the_merge_dialog() -> std::io::Result<()> {
     use std::io::Read;
     let f = Fixture::new();
     populate_saved(&f, None);
@@ -462,6 +462,9 @@ fn diff_and_merge_offer_the_same_copy_picker_in_a_terminal() -> std::io::Result<
         .join(f.host.strip_prefix("/").unwrap());
     fs::write(upper.join("selected.txt"), "selected")?;
     fs::write(upper.join("other.txt"), "not selected")?;
+    let invalid = f.dir.path().join("not-a-directory");
+    fs::write(&invalid, "leave intact")?;
+    let discarded = f.dir.path().join("discarded");
     for command in ["diff", "merge"] {
         let destination = f.dir.path().join(command);
         let mut browser = Command::new("script")
@@ -479,12 +482,17 @@ fn diff_and_merge_offer_the_same_copy_picker_in_a_terminal() -> std::io::Result<
             .spawn()?;
         // Wait for the alternate screen so the terminal is already in raw mode.
         browser.stdout.as_mut().unwrap().read_exact(&mut [0])?;
-        write!(
-            browser.stdin.take().unwrap(),
-            "/selected.txt\rM\x1b[200~{}\x1b[201~\ryq",
-            destination.display()
-        )?;
+        // Correct an invalid target, then edit a valid preview before confirming.
+        let mut input = browser.stdin.take().unwrap();
+        write!(input, "/selected.txt\rM")?;
+        for path in [&invalid, &discarded] {
+            write!(input, "\x1b[200~{}\x1b[201~\r", path.display())?;
+        }
+        write!(input, "e\x1b[200~{}\x1b[201~\ryq", destination.display())?;
+        drop(input);
         success(browser.wait_with_output()?);
+        assert_eq!(fs::read_to_string(&invalid)?, "leave intact");
+        assert!(!discarded.exists());
         assert_eq!(
             fs::read_to_string(destination.join("selected.txt"))?,
             "selected"

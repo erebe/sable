@@ -33,6 +33,7 @@ use std::{
 pub(super) enum Dialog {
     Destination(Picker),
     Copy {
+        sandbox: Option<PathBuf>,
         preview: CopyPreview,
         first: usize,
     },
@@ -55,7 +56,7 @@ pub(super) enum Step {
     View(Vec<Change>),
     /// Scan and check the changes under this host path, then ask.
     Merge(PathBuf),
-    PreviewCopy(CopyTo),
+    PreviewCopy(CopyTo, Option<PathBuf>),
     Copy(CopyPreview),
     /// Apply confirmed changes, overriding conflicts when forced.
     Commit {
@@ -262,23 +263,42 @@ impl Screen {
         match (dialog, key) {
             (Dialog::Destination(mut picker), key) if key != Esc => {
                 if let Some(request) = picker.key(key) {
-                    return Step::PreviewCopy(request);
+                    return Step::PreviewCopy(request, picker.sandbox);
                 }
                 self.dialog = Some(Dialog::Destination(picker));
                 Step::Stay
             }
-            (Dialog::Copy { preview, mut first }, key) => {
+            (
+                Dialog::Copy {
+                    sandbox,
+                    preview,
+                    mut first,
+                },
+                key,
+            ) => {
                 let overwrite = !self.force && !preview.overwrites.is_empty();
                 match key {
                     Char('y' | 'Y') if !overwrite => return Step::Copy(preview),
                     Char('F') if overwrite => return Step::Copy(preview),
+                    Char('e') => {
+                        self.dialog = Some(Dialog::Destination(Picker::new(
+                            &preview.request.directory,
+                            preview.request.files,
+                            sandbox,
+                        )));
+                        return Step::Stay;
+                    }
                     Up | Char('k') => first = first.saturating_sub(1),
                     Down | Char('j') => {
                         first = (first + 1).min(preview.request.files.len().saturating_sub(1))
                     }
                     _ => return Step::Stay,
                 }
-                self.dialog = Some(Dialog::Copy { preview, first });
+                self.dialog = Some(Dialog::Copy {
+                    sandbox,
+                    preview,
+                    first,
+                });
                 Step::Stay
             }
             (Dialog::Confirm(pending), Char('y' | 'Y')) => Step::Commit {
@@ -465,10 +485,10 @@ impl Screen {
             }
         };
         let base = directory(path);
-        let default = self
-            .locate(path, item)
-            .sandbox
-            .map(|path| directory(&path))
+        let sandbox = self.locate(path, item).sandbox;
+        let default = sandbox
+            .as_deref()
+            .map(directory)
             .unwrap_or_else(|| base.clone());
         let files: Vec<_> = tree
             .subtree_items(index)
@@ -485,7 +505,7 @@ impl Screen {
                 "No files to copy · Merge to skips deletions".into(),
             ));
         } else {
-            self.dialog = Some(Dialog::Destination(Picker::new(&default, files)));
+            self.dialog = Some(Dialog::Destination(Picker::new(&default, files, sandbox)));
         }
     }
 
@@ -690,9 +710,13 @@ pub(super) mod tests {
         screen.paste("new.rs");
         screen.key(Enter, 1);
         screen.key(Char('M'), 1);
-        let Step::PreviewCopy(request) = screen.key(Enter, 1) else {
+        let Step::PreviewCopy(request, sandbox) = screen.key(Enter, 1) else {
             panic!("expected preview")
         };
+        assert_eq!(
+            sandbox.as_deref(),
+            Some(Path::new("/work/app/a/b/c/new.rs"))
+        );
         assert_eq!(request.directory, Path::new("/work/app/a/b/c"));
         assert_eq!(request.files.len(), 1);
         assert_eq!(request.files[0].relative, Path::new("new.rs"));
@@ -702,12 +726,13 @@ pub(super) mod tests {
         assert!(matches!(screen.key(Enter, 1), Step::Stay));
         screen.paste("/tmp/review");
         screen.paste("y\n");
-        let Step::PreviewCopy(request) = screen.key(Enter, 1) else {
+        let Step::PreviewCopy(request, sandbox) = screen.key(Enter, 1) else {
             panic!("expected preview")
         };
         assert_eq!(request.directory, Path::new("/tmp/review"));
         screen.force = false;
         screen.dialog = Some(Dialog::Copy {
+            sandbox,
             preview: CopyPreview {
                 request,
                 overwrites: ["new.rs".into()].into(),
@@ -725,9 +750,10 @@ pub(super) mod tests {
             .entries
             .retain(|entry| entry.host().starts_with(&screen.scope));
         screen.key(Char('M'), 1);
-        let Step::PreviewCopy(request) = screen.key(Enter, 1) else {
+        let Step::PreviewCopy(request, sandbox) = screen.key(Enter, 1) else {
             panic!("expected preview")
         };
+        assert_eq!(sandbox.as_deref(), Some(Path::new("/work/app")));
         assert_eq!(request.directory, Path::new("/work/app"));
         assert_eq!(request.files[0].relative, Path::new("a/b/c/new.rs"));
     }

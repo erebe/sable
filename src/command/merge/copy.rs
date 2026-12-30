@@ -32,19 +32,6 @@ pub(in crate::command) struct CopyPreview {
 }
 
 impl Merger {
-    /// Preview without creating even an empty destination directory.
-    pub(in crate::command) fn preview_copy(
-        &self,
-        scope: &Path,
-        request: CopyTo,
-    ) -> Result<CopyPreview> {
-        let overwrites = self.check_copy(scope, &request)?;
-        Ok(CopyPreview {
-            request,
-            overwrites,
-        })
-    }
-
     /// Check the exact selected entries and their targets again under the new lock.
     /// This is a copy, not a full merge: never advance the sandbox baseline.
     pub(in crate::command) fn copy_to(&self, scope: &Path, preview: &CopyPreview) -> Result<()> {
@@ -81,7 +68,12 @@ impl Merger {
         Ok(())
     }
 
-    fn check_copy(&self, scope: &Path, request: &CopyTo) -> Result<HashSet<PathBuf>> {
+    /// Borrow the selection so a failed preview can return it to the Host editor.
+    pub(in crate::command) fn check_copy(
+        &self,
+        scope: &Path,
+        request: &CopyTo,
+    ) -> Result<HashSet<PathBuf>> {
         ensure!(
             request.directory.is_absolute()
                 && !request
@@ -207,7 +199,10 @@ mod tests {
                 file(root, "other/link", "remapped/link"),
             ],
         };
-        let preview = merger.preview_copy(root, request)?;
+        let preview = CopyPreview {
+            overwrites: merger.check_copy(root, &request)?,
+            request,
+        };
         assert!(!directory.exists());
         merger.copy_to(root, &preview)?;
         assert_eq!(
@@ -232,14 +227,15 @@ mod tests {
         let upper = merger.sandbox.upper().join(root.strip_prefix("/")?);
         fs::create_dir_all(&upper)?;
         fs::write(upper.join("file"), "new")?;
-        let preview = |directory: &str, relative: &str| {
-            merger.preview_copy(
-                root,
-                CopyTo {
-                    directory: root.join(directory),
-                    files: vec![file(root, "file", relative)],
-                },
-            )
+        let preview = |directory: &str, relative: &str| -> Result<CopyPreview> {
+            let request = CopyTo {
+                directory: root.join(directory),
+                files: vec![file(root, "file", relative)],
+            };
+            Ok(CopyPreview {
+                overwrites: merger.check_copy(root, &request)?,
+                request,
+            })
         };
         symlink(root, root.join("alias"))?;
         symlink(root.join("missing"), root.join("dangling"))?;
