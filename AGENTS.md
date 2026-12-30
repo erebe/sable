@@ -31,7 +31,7 @@ cargo test
   - `run.rs`: starts the Podman service if needed, runs the sandbox's `bwrap` command and fires the launch hooks.
 - `src/command/layout/`: `sbl layout` lists all saved mounts and changes only explicit entries in `config.yaml`.
   - `mod.rs`: dispatches each subcommand to `view.rs`, `add.rs` or `remove.rs`.
-  - `view/tree.rs`: filters the mounts by view and type into a shared `PathTree`. `view/tui.rs` draws it with Ratatui. `view/editor.rs` handles dialogs, with folder completion in `view/editor/folders.rs` and the mount type checklist in `view/filter.rs`.
+  - `view/tree.rs`: filters the mounts by view and type into a shared `PathTree`. `view/tui.rs` draws it with Ratatui. `view/editor.rs` handles dialogs, with folder completion in `src/command/tui/folders.rs` and the mount type checklist in `view/filter.rs`.
   - `mount_table.rs`: resolves both saved mount groups with `launch::entry_step` and renders the plain table.
 - `src/command/profile.rs`: the `sbl profile` subcommands, printing what `launch` reports.
 - `src/command/tui/`: terminal plumbing shared by the browsers (session, suspend, input, tree guides). `tui/tree.rs`: `PathTree`, a path tree with fold state and navigation.

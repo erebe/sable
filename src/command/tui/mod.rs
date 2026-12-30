@@ -1,5 +1,6 @@
 //! Terminal plumbing and widgets shared by the interactive browsers.
 
+pub(in crate::command) mod folders;
 pub(in crate::command) mod tree;
 
 use anyhow::{Context, Result};

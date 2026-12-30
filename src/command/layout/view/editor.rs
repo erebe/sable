@@ -1,8 +1,5 @@
 //! Modal editing of mount filters and explicit mounts. No lock is held while waiting for input.
 
-mod folders;
-
-use self::folders::Folders;
 use super::{
     super::{
         add,
@@ -13,6 +10,7 @@ use super::{
 };
 use crate::{
     cli::{MountType, absolute_path},
+    command::tui::folders::Folders,
     store::Store,
     utils::mounts::Entry,
 };

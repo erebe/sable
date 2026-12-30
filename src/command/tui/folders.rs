@@ -8,7 +8,7 @@ use std::{
 
 /// Cache the current directory while the user narrows or widens the prefix.
 #[derive(Default)]
-pub(super) struct Folders {
+pub(in crate::command) struct Folders {
     directory: PathBuf,
     names: Vec<String>,
     matches: Vec<usize>,
@@ -17,7 +17,7 @@ pub(super) struct Folders {
 
 impl Folders {
     /// A trailing slash opens the next directory. Never resolve a parent traversal.
-    pub(super) fn update(&mut self, root: &Path, text: &str) {
+    pub(in crate::command) fn update(&mut self, root: &Path, text: &str) {
         let (parent, prefix) = text.rsplit_once('/').unwrap_or(("", ""));
         self.matches.clear();
         self.selected = 0;
@@ -37,7 +37,7 @@ impl Folders {
     }
 
     /// Move the highlight without modifying the typed path.
-    pub(super) fn move_by(&mut self, delta: isize) {
+    pub(in crate::command) fn move_by(&mut self, delta: isize) {
         self.selected = self
             .selected
             .saturating_add_signed(delta)
@@ -45,7 +45,7 @@ impl Folders {
     }
 
     /// Replace the partial component and leave the field ready for the next one.
-    pub(super) fn complete(&self, text: &mut String) {
+    pub(in crate::command) fn complete(&self, text: &mut String) {
         let Some(&index) = self.matches.get(self.selected) else {
             return;
         };
@@ -59,7 +59,7 @@ impl Folders {
     }
 
     /// Show a scrolling window of matches below the active field.
-    pub(super) fn lines(&self, height: usize) -> impl Iterator<Item = Line<'_>> {
+    pub(in crate::command) fn lines(&self, height: usize) -> impl Iterator<Item = Line<'_>> {
         let first = (self.selected + 1).saturating_sub(height);
         self.matches
             .iter()
