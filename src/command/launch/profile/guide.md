@@ -37,7 +37,7 @@ one picked with `-p`. Unknown fields are errors.
 | `match_name` | regex string | Sandbox names this profile applies to. Profiles only. |
 | `import` | list of partial names | Partials merged into this file, see below. |
 | `no_net` | bool | Private network namespace: no network at all. |
-| `dbus.enabled` | bool | Share the session bus and the other host entries of the user runtime directory. Off by default: only Wayland and audio are shared. |
+| `dbus.enabled` | bool | Bind the host's whole user runtime directory writable, session bus included. Off by default: only Wayland and audio are shared. |
 | `expose_layout` | bool | Describe the mounts in the read-only file `$SANDBOX_LAYOUT` inside the sandbox. |
 | `containers` | bool | Private Podman service; `podman` and `docker` work inside. Not with `no_net`. |
 | `env` | map of string to string | Variables set in the sandbox. Values are literal: `$HOME` is not expanded. |

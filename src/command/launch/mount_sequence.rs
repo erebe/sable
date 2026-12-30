@@ -5,7 +5,7 @@
 //! paths never restored, explicit mounts last. Assembling it reads nothing from the
 //! host, so the whole sequence is checked by unit tests without Bubblewrap.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use std::{
     env,
     ffi::OsString,
@@ -21,7 +21,7 @@ use super::{
 use crate::utils::{
     bwrap::Bind,
     dns_resolver, gpu,
-    mounts::{Entry, Layout},
+    mounts::{Entry, EntryKind, Layout},
     ssh_config, subids, xdg_runtime_dir,
 };
 
@@ -139,7 +139,15 @@ pub(super) fn assemble(
     }
     push_layout(&mut steps, &plan.mounts.entries, &plan.root)?;
     // Session discovery must not restore paths hidden by the profile.
-    let session_entries = session.layout.entries.iter().filter(|e| !hidden(&e.path));
+    let session_entries: Vec<_> = session
+        .layout
+        .entries
+        .iter()
+        .filter(|e| !hidden(&e.path))
+        .collect();
+    for entry in &session_entries {
+        ensure_hides_nothing_below(entry, &plan.extra.excluded_roots)?;
+    }
     push_layout(&mut steps, session_entries, Path::new("/"))?;
     // Bubblewrap's private /dev lacks GPU nodes. Device binds allow hardware rendering.
     if let Some(path) = session.gpu.as_deref().filter(|path| !hidden(path)) {
@@ -195,6 +203,26 @@ pub(super) fn assemble(
         );
     }
     Ok(steps)
+}
+
+/// A session entry can share a whole host directory, such as the runtime
+/// directory when `dbus.enabled` binds it. Stop the launch rather than expose a
+/// hidden path, like the store, that lies below it.
+fn ensure_hides_nothing_below(entry: &Entry, hidden: &[PathBuf]) -> Result<()> {
+    if matches!(
+        entry.kind,
+        EntryKind::Tmpfs { .. } | EntryKind::Symlink { .. } | EntryKind::ParentDirectory
+    ) {
+        return Ok(());
+    }
+    if let Some(root) = hidden.iter().find(|root| root.starts_with(&entry.path)) {
+        bail!(
+            "sharing {} would expose the hidden path {} below it",
+            entry.path.display(),
+            root.display()
+        );
+    }
+    Ok(())
 }
 
 fn push_layout<'a>(
@@ -494,6 +522,45 @@ mod tests {
             );
         }
         assert!(mounted.contains(&Path::new("/run/media")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_shared_session_directory_never_exposes_a_hidden_path_below_it() -> Result<()> {
+        let runtime = || {
+            entry(
+                "/run/user/1000",
+                EntryKind::Bind {
+                    src: "/run/user/1000".into(),
+                },
+            )
+        };
+        let hiding = |path: &str| {
+            plan(
+                "/",
+                Vec::new(),
+                Layout {
+                    entries: Vec::new(),
+                    excluded_roots: vec![path.into()],
+                },
+            )
+        };
+        let err = assemble(
+            &hiding("/run/user/1000/gnupg"),
+            &session(vec![runtime()]),
+            &sandbox(),
+        )
+        .expect_err("the hidden gnupg directory would be exposed");
+        assert!(err.to_string().contains("/run/user/1000/gnupg"), "{err}");
+        // A private tmpfs exposes nothing from the host below it.
+        let private = entry("/run/user/1000", EntryKind::Tmpfs { mode: Some(0o700) });
+        assemble(
+            &hiding("/run/user/1000/gnupg"),
+            &session(vec![private]),
+            &sandbox(),
+        )?;
+        // Hiding the directory itself drops the bind instead.
+        assemble(&hiding("/run/user"), &session(vec![runtime()]), &sandbox())?;
         Ok(())
     }
 

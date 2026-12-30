@@ -4,15 +4,37 @@ use super::mounts::{Entry, EntryKind, Layout};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
-/// Give applications private runtime storage and access to selected host services:
-/// Wayland and audio, plus every other entry when `dbus` shares the session bus.
+/// Give applications runtime storage and access to host services: the whole host
+/// directory when `dbus` shares the session bus, else private storage with only
+/// Wayland and audio.
 pub(crate) fn discover(dir: Option<PathBuf>, dbus: bool) -> Result<Layout> {
-    let mut layout = Layout::default();
     // Commands started outside a login session can run without a runtime directory.
     let Some(dir) = dir.filter(|path| path.is_dir()) else {
-        return Ok(layout);
+        return Ok(Layout::default());
     };
+    if dbus {
+        Ok(share_whole(dir))
+    } else {
+        share_desktop(dir)
+    }
+}
 
+/// Bind the host directory writable, so the sandbox and the host see the same
+/// entries. Applications that create, replace or delete their own entries there,
+/// such as dconf and the JetBrains daemon, then work as they do on the host.
+fn share_whole(dir: PathBuf) -> Layout {
+    Layout {
+        entries: vec![Entry {
+            kind: EntryKind::Bind { src: dir.clone() },
+            path: dir,
+        }],
+        ..Layout::default()
+    }
+}
+
+/// Mount private storage with read-only Wayland and audio entries from the host.
+fn share_desktop(dir: PathBuf) -> Result<Layout> {
+    let mut layout = Layout::default();
     // Applications such as RustRover bind new Unix sockets directly under
     // XDG_RUNTIME_DIR. Keep those sockets private and writable for this run.
     let children = dir
@@ -26,16 +48,7 @@ pub(crate) fn discover(dir: Option<PathBuf>, dbus: bool) -> Result<Layout> {
         let child = child?;
         let name = child.file_name();
         let name = name.as_encoded_bytes();
-        let desktop = name.starts_with(b"wayland-") || matches!(name, b"pipewire-0" | b"pulse");
-        // dconf creates its own user file. JetBrains also needs its own AHP
-        // directory and station socket, whose PID can collide with a host PID,
-        // and its daemon deletes and rebinds its socket on startup.
-        if name == b"dconf"
-            || name.starts_with(b"air-ahp-")
-            || name.starts_with(b"jb.station.ij.")
-            || name.starts_with(b"jetbrainsd-")
-            || (!dbus && !desktop)
-        {
+        if !(name.starts_with(b"wayland-") || matches!(name, b"pipewire-0" | b"pulse")) {
             continue;
         }
         let path = child.path();
@@ -68,27 +81,19 @@ mod tests {
     }
 
     #[test]
-    fn shared_bus_keeps_application_sockets_and_dconf_private() -> Result<()> {
+    fn shared_bus_binds_the_whole_directory_writable() -> Result<()> {
         let root = tempfile::tempdir()?;
         let dir = root.path().to_owned();
-        fs::create_dir(dir.join("dconf"))?;
-        fs::create_dir(dir.join("air-ahp-test"))?;
-        fs::write(dir.join("jb.station.ij.68.sock"), "")?;
-        fs::write(dir.join("jetbrainsd-9d69a1d1e900149b15f1268bf6eca1d7"), "")?;
-        fs::write(dir.join("bus"), "")?;
+        for name in ["bus", "dconf", "jb.station.ij.68.sock", "wayland-0"] {
+            fs::write(dir.join(name), "")?;
+        }
         let layout = discover(Some(dir.clone()), true)?;
         assert_eq!(
             layout.entries,
-            [
-                Entry {
-                    path: dir.clone(),
-                    kind: EntryKind::Tmpfs { mode: Some(0o700) }
-                },
-                Entry {
-                    path: dir.join("bus"),
-                    kind: EntryKind::OptionalReadOnlyBind
-                }
-            ]
+            [Entry {
+                path: dir.clone(),
+                kind: EntryKind::Bind { src: dir }
+            }]
         );
         Ok(())
     }

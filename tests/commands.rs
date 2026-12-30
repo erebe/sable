@@ -1091,7 +1091,18 @@ fn share_dbus(f: &Fixture, name: &str) {
 #[ignore = "requires Linux with unprivileged Bubblewrap and OverlayFS"]
 fn session_mounts_do_not_restore_the_sandbox_store() {
     let f = Fixture::with_user_manager();
-    share_dbus(&f, "demo");
+    // The shared bus binds the whole runtime directory, which holds the store here.
+    share_dbus(&f, "shared");
+    let err = f
+        .command()
+        .env("XDG_RUNTIME_DIR", f.dir.path())
+        .args(["shared", "true"])
+        .output()
+        .unwrap();
+    assert!(!err.status.success());
+    let err = String::from_utf8_lossy(&err.stderr);
+    assert!(err.contains("would expose the hidden path"), "{err}");
+    // Without the bus, only desktop entries are shared below a private directory.
     for _ in 0..2 {
         success(
             f.command()
@@ -1101,7 +1112,7 @@ fn session_mounts_do_not_restore_the_sandbox_store() {
                     "sh",
                     "-ec",
                     r#"
-                    test -d "$XDG_RUNTIME_DIR/host"
+                    test ! -e "$XDG_RUNTIME_DIR/host"
                     test ! -e "$1"
                     test ! -e "$SANDBOX"
                 "#,
@@ -1438,14 +1449,14 @@ fn runtime_layout_preserves_desktop_access_and_shares_bus_on_request() {
     let _bus = UnixListener::bind(runtime.path().join("bus")).unwrap();
     let _wayland = UnixListener::bind(runtime.path().join("wayland-0")).unwrap();
 
-    fs::write(runtime.path().join("shared"), "host").unwrap();
     share_dbus(&fixture, "shared");
     let dconf = runtime.path().join("dconf");
-    for (shared, existing) in [(true, false), (true, true), (false, true)] {
-        if existing {
-            fs::create_dir_all(&dconf).unwrap();
-            fs::write(dconf.join("user"), "host").unwrap();
-        }
+    let jetbrains = runtime.path().join("jb.station.ij.68.sock");
+    for shared in [true, false] {
+        fs::write(runtime.path().join("shared"), "host").unwrap();
+        fs::create_dir_all(&dconf).unwrap();
+        fs::write(dconf.join("user"), "host").unwrap();
+        let _ = fs::remove_file(&jetbrains);
         let mut cmd = fixture.command();
         cmd.env("XDG_RUNTIME_DIR", runtime.path());
         cmd.arg(if shared { "shared" } else { "private" });
@@ -1456,14 +1467,15 @@ fn runtime_layout_preserves_desktop_access_and_shares_bus_on_request() {
                 r#"
             test -S "$XDG_RUNTIME_DIR/wayland-0"
             test "$(stat -c %a "$XDG_RUNTIME_DIR")" = 700
-            test ! -e "$XDG_RUNTIME_DIR/jb.station.ij.68.sock"
-            touch "$XDG_RUNTIME_DIR/jb.station.ij.68.sock"
             if test -S "$XDG_RUNTIME_DIR/bus"; then
-                test "$(cat "$XDG_RUNTIME_DIR/shared")" = host
-                if echo changed > "$XDG_RUNTIME_DIR/shared"; then exit 1; fi
+                test "$(cat "$XDG_RUNTIME_DIR/dconf/user")" = host
+                echo changed > "$XDG_RUNTIME_DIR/shared"
+            else
+                test ! -e "$XDG_RUNTIME_DIR/shared"
+                test ! -e "$XDG_RUNTIME_DIR/dconf"
             fi
+            touch "$XDG_RUNTIME_DIR/jb.station.ij.68.sock"
             mkdir -p "$XDG_RUNTIME_DIR/dconf"
-            test ! -e "$XDG_RUNTIME_DIR/dconf/user"
             echo sandbox > "$XDG_RUNTIME_DIR/dconf/user"
             if test -S "$XDG_RUNTIME_DIR/bus"; then echo visible; else echo hidden; fi
         "#,
@@ -1474,12 +1486,16 @@ fn runtime_layout_preserves_desktop_access_and_shares_bus_on_request() {
             success(output).trim(),
             if shared { "visible" } else { "hidden" }
         );
-        assert!(!runtime.path().join("jb.station.ij.68.sock").exists());
-        if existing {
-            assert_eq!(fs::read_to_string(dconf.join("user")).unwrap(), "host");
+        // With the bus, writes reach the host. Without it, they stay in the run.
+        let (written, user) = if shared {
+            ("changed\n", "sandbox\n")
         } else {
-            assert!(!dconf.exists());
-        }
+            ("host", "host")
+        };
+        let read = |path: PathBuf| fs::read_to_string(path).unwrap();
+        assert_eq!(read(runtime.path().join("shared")), written);
+        assert_eq!(read(dconf.join("user")), user);
+        assert_eq!(jetbrains.exists(), shared);
     }
     fixture.ok(&["rm", "shared"]);
     fixture.ok(&["rm", "private"]);

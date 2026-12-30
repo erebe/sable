@@ -181,14 +181,14 @@ layout:
 Two optional settings control isolation. A profile can omit `layout` if it only configures isolation or environment variables.
 
 - `no_net: true` creates a private network namespace.
-- `dbus.enabled: true` shares the D-Bus session bus and the other host entries of `$XDG_RUNTIME_DIR`, such as the sockets of systemd, gpg-agent and the compositor. By default, only Wayland and audio are shared.
+- `dbus.enabled: true` binds the host's whole `$XDG_RUNTIME_DIR` writable: the D-Bus session bus and the sockets of systemd, gpg-agent and the compositor, among others. By default, only Wayland and audio are shared.
 
 ```yaml
 dbus:
   enabled: true
 ```
 
-**Enable it only for programs you trust.** Through the session bus, a program can ask the host's systemd to run commands outside the sandbox, even with `no_net: true`. Without it, desktop notifications, portals (including screen sharing) and the keyring are unavailable. So is gpg-agent, which signs commits and may serve your SSH keys. To share only gpg-agent, mount its sockets instead:
+**Enable it only for programs you trust.** Through the session bus, a program can ask the host's systemd to run commands outside the sandbox, even with `no_net: true`. It can also replace or delete any host socket in the runtime directory. Without it, desktop notifications, portals (including screen sharing) and the keyring are unavailable. So is gpg-agent, which signs commits and may serve your SSH keys. To share only gpg-agent, mount its sockets instead:
 
 ```yaml
 layout:
@@ -561,7 +561,7 @@ With the default store, `sbl demo` sets `SANDBOX=/workspaces/demo` and `SANDBOX_
 - Sable automatically adds the active store (`/workspaces` by default) to the sandbox's hidden paths. Use `layout.hide.src` for additional paths such as `/boot`, `/mnt` or `/srv`.
 - The launcher splits directories around nested mounts and the store. Entries created directly in reconstructed directories such as `/` are temporary. Small standalone files there are copied into RAM. Large ones and unsupported filesystems are mounted read-only.
 - `/tmp` and `/run` are temporary, with selected runtime mounts for desktop applications. OpenSSH configuration drop-ins under `/etc/ssh/ssh_config.d` are temporary copies. `/etc/subuid` and `/etc/subgid` appear empty and read-only.
-- Each run gets a private, writable `$XDG_RUNTIME_DIR` (mode `0700`). At startup, the launcher mounts the host's `wayland-*`, `pipewire-0` and `pulse` entries read-only. With `dbus.enabled: true`, it mounts every other existing top-level entry too, except for `dconf` and JetBrains paths `air-ahp-*`, `jb.station.ij.*` and `jetbrainsd-*`. New top-level entries stay local to the session that creates them. Desktop applications can still change host settings through the session bus when it is shared.
+- By default, each run gets a private, writable `$XDG_RUNTIME_DIR` (mode `0700`). At startup, the launcher mounts the host's `wayland-*`, `pipewire-0` and `pulse` entries read-only. New top-level entries stay local to the session that creates them. With `dbus.enabled: true`, the launcher binds the host's directory instead, so the sandbox and the host share every entry, including dconf settings and the sockets that applications such as JetBrains IDEs create. If a hidden path, such as the store, lies inside it, the launch fails rather than expose it.
 
 **Use this for filesystem experiments with trusted commands.** Programs can still read your home directory, including SSH keys, and inherit the environment variables listed in [Launch profiles](#launch-profiles), such as `SSH_AUTH_SOCK`. Host sockets, the network and GPU devices may be available. A read-only socket mount still permits communication.
 
